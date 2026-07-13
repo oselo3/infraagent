@@ -12,7 +12,7 @@ import subprocess
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
 # Adjust this to match your CBT application's container name.
-CBT_CONTAINER_NAME = "dtestlead-web-1"
+CBT_CONTAINER_NAME = "cbt-web-1"
 
 
 def check_cbt_container():

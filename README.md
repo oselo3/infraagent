@@ -4,7 +4,7 @@
 
 InfraAgent is an autonomous, fully offline infrastructure monitoring and incident-response system built for Computer-Based Testing (CBT) environments where internet connectivity is unavailable or deliberately restricted during live examinations. It was designed and evaluated at the Ahmadu Bello University Distance Learning Centre (ABU DLC), which operates CBT infrastructure across 70+ examination locations serving 40,000–60,000 students per exam cycle with no prior automated monitoring.
 
-InfraAgent detects infrastructure failures, classifies them using a locally hosted LLM, and automatically remediates low-risk incidents — while holding high-risk actions (like network issues) for explicit human approval — all without a single call to the internet.
+InfraAgent detects infrastructure failures, classifies them using a locally hosted LLM, and automatically remediates low-risk incidents, while holding high-risk actions (like network issues) for explicit human approval, all without a single call to the internet.
 
 This repository accompanies a Professional Master of Information Technology (MIT) project report. Full design rationale, literature review, testing methodology, and evaluation results are documented in the accompanying report; this README focuses on getting the system running.
 
@@ -23,7 +23,7 @@ InfraAgent is a five-layer, fully containerised pipeline:
 ```
 Node Exporter ──┐
                 ├─► Prometheus ─► Alertmanager ─► LangChain Agent ─► Ollama (Mistral 7B)
-CBT Exporter  ──┘                                        │
+CBT Exporter  ──┘                                          │
                                                            ▼
                                           ┌────────────────┴────────────────┐
                                           ▼                                 ▼
@@ -96,7 +96,7 @@ Update these files if your gateway IP differs.
 
 **5. Adjust container names in the playbooks:**
 
-`ansible/playbooks/restart_cbt_service.yml` and `restart_app_capture_log.yml` target a container named `dtestlead-web-1` — this is specific to the pilot deployment's CBT application. Replace it with your own CBT application's container name.
+`ansible/playbooks/restart_cbt_service.yml` and `restart_app_capture_log.yml` target a container named `cbt-web-1` — this is specific to the pilot deployment's CBT application. Replace it with your own CBT application's container name.
 
 **6. Start the stack:**
 
@@ -143,4 +143,4 @@ MIT License — see `LICENSE`.
 
 ## Acknowledgement
 
-Developed as part of a Professional Master of Information Technology (MIT) project at Miva Open University, in collaboration with the Ahmadu Bello University Distance Learning Centre.
+Developed as part of a Professional Master of Information Technology (MIT) project at Miva Open University. The system was piloted using infrastructure at the Ahmadu Bello University Distance Learning Centre (ABU DLC), where the author works as a Principal Systems Analyst.
