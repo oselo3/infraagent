@@ -1,0 +1,71 @@
+groups:
+  - name: infraagent_alerts
+    rules:
+
+      # FM-01: CBT container down
+      - alert: CBTServiceDown
+        expr: cbt_container_running == 0
+        for: 30s
+        labels:
+          severity: critical
+          failure_mode: FM-01
+        annotations:
+          summary: "CBT application container is down"
+          description: "The CBT web container has stopped running on {{ $labels.instance }}"
+
+      # FM-01: CBT HTTP not responding
+      - alert: CBTHTTPDown
+        expr: cbt_http_up == 0
+        for: 30s
+        labels:
+          severity: critical
+          failure_mode: FM-01
+        annotations:
+          summary: "CBT application not responding on HTTP"
+          description: "The CBT application is not responding to HTTP requests on {{ $labels.instance }}"
+
+      # FM-02: High CPU
+      # NOTE: threshold calibrated for Intel Core Ultra 7 155U hybrid architecture.
+      # Recalibrate per hardware type at other deployment locations (see README).
+      - alert: HighCPUUsage
+        expr: (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[1m]))) * 100 > 40
+        for: 30s
+        labels:
+          severity: warning
+          failure_mode: FM-02
+        annotations:
+          summary: "High CPU usage detected"
+          description: "CPU usage is {{ $value | printf \"%.1f\" }}% on {{ $labels.instance }}"
+
+      # FM-02: High RAM
+      - alert: HighMemoryUsage
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 85
+        for: 1m
+        labels:
+          severity: warning
+          failure_mode: FM-02
+        annotations:
+          summary: "High memory usage detected"
+          description: "Memory usage is {{ $value | printf \"%.1f\" }}% on {{ $labels.instance }}"
+
+      # FM-03: Network unreachability
+      - alert: NetworkUnreachable
+        expr: up{job="exam_server"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          failure_mode: FM-03
+        annotations:
+          summary: "Server unreachable"
+          description: "Server {{ $labels.instance }} has been unreachable for over 2 minutes"
+
+      # FM-04: Application error
+      - alert: CBTApplicationError
+        expr: increase(cbt_app_errors_total[5m]) > 5
+        for: 0s
+        labels:
+          severity: warning
+          failure_mode: FM-04
+        annotations:
+          summary: "CBT application errors detected"
+          description: "{{ $value }} application errors in the last 5 minutes on {{ $labels.instance }}"

@@ -1,0 +1,12 @@
+[Unit]
+Description=CBT Prometheus Exporter
+After=docker.service
+Requires=docker.service
+
+[Service]
+ExecStart=/usr/bin/python3 /home/dlcadmin/infraagent/cbt_exporter.py
+Restart=always
+User=dlcadmin
+
+[Install]
+WantedBy=multi-user.target

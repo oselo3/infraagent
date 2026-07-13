@@ -1,0 +1,21 @@
+---
+- name: Restart CBT Application Service
+  hosts: exam_servers
+  become: no
+  tasks:
+    - name: Restart CBT web container via Docker socket
+      shell: /usr/bin/docker restart dtestlead-web-1
+      register: restart_result
+
+    - name: Wait for container to be running
+      shell: /usr/bin/docker inspect dtestlead-web-1 --format "{% raw %}{{.State.Running}}{% endraw %}"
+      register: container_status
+      until: container_status.stdout == "true"
+      retries: 10
+      delay: 5
+
+    - name: Log remediation action
+      lineinfile:
+        path: /logs/audit.log
+        line: "{{ ansible_date_time.iso8601 }} | FM-01 | CBT web container restarted | {{ container_status.stdout | default('unknown') }}"
+        create: yes

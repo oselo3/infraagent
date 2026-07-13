@@ -1,0 +1,26 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:9093
+
+rule_files:
+  - /etc/prometheus/alert_rules.yml
+
+scrape_configs:
+  - job_name: 'exam_server'
+    static_configs:
+      - targets: ['node-exporter:9100']
+        labels:
+          location: 'exam_centre_local'
+
+  - job_name: 'cbt_application'
+    static_configs:
+      - targets: ['172.17.0.1:9101']
+        labels:
+          location: 'exam_centre_local'
+          app: 'cbt_application'

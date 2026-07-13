@@ -1,0 +1,31 @@
+---
+- name: Restart CBT app and capture error log
+  hosts: exam_servers
+  become: no
+  tasks:
+    - name: Capture error log from CBT web container
+      shell: /usr/bin/docker logs dtestlead-web-1 --since 10m 2>&1 | tail -100
+      register: error_log
+      changed_when: false
+      ignore_errors: yes
+
+    - name: Save error snapshot
+      copy:
+        content: "{{ error_log.stdout | default('No logs captured') }}"
+        dest: "/logs/error_snapshot_{{ ansible_date_time.epoch }}.log"
+
+    - name: Restart CBT web container
+      shell: /usr/bin/docker restart dtestlead-web-1
+
+    - name: Wait for container to be running
+      shell: /usr/bin/docker inspect dtestlead-web-1 --format "{% raw %}{{.State.Running}}{% endraw %}"
+      register: container_status
+      until: container_status.stdout == "true"
+      retries: 10
+      delay: 5
+
+    - name: Log remediation action
+      lineinfile:
+        path: /logs/audit.log
+        line: "{{ ansible_date_time.iso8601 }} | FM-04 | CBT web container restarted, error log saved | error_snapshot_{{ ansible_date_time.epoch }}.log"
+        create: yes

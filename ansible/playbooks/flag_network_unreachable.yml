@@ -1,0 +1,19 @@
+---
+- name: Log network unreachability for operator review
+  hosts: localhost
+  connection: local
+  tasks:
+    - name: Write network alert to audit log
+      lineinfile:
+        path: /logs/audit.log
+        line: "{{ lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }} | FM-03 | NETWORK UNREACHABLE | REQUIRES PHYSICAL INTERVENTION | AWAITING OPERATOR APPROVAL"
+        create: yes
+
+    - name: Create operator alert file
+      copy:
+        content: |
+          ALERT: Network unreachability detected
+          Time: {{ lookup('pipe', 'date') }}
+          Action Required: Physical inspection of network hardware at this location
+          Status: PENDING OPERATOR APPROVAL
+        dest: /logs/network_alert_pending.txt

@@ -1,0 +1,8 @@
+---
+- name: Broadcast approval notification to all terminal sessions
+  hosts: exam_servers
+  become: no
+  tasks:
+    - name: Send wall broadcast message
+      shell: echo "{{ notify_message }}" | wall
+      ignore_errors: yes

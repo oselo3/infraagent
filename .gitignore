@@ -1,0 +1,15 @@
+# Runtime data — never commit operational logs
+logs/
+*.log
+
+# Secrets — never commit keys, credentials, or env files
+*.key
+*.pem
+.env
+ansible/inventory_host.ini.local
+
+# OS/editor cruft
+.DS_Store
+__pycache__/
+*.pyc
+.vscode/

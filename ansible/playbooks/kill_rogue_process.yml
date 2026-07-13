@@ -1,0 +1,19 @@
+---
+- name: Identify and terminate rogue process
+  hosts: exam_servers
+  become: yes
+  tasks:
+    - name: Find top CPU consuming process
+      shell: ps aux --sort=-%cpu | awk 'NR==2{print $2, $11}'
+      register: rogue_process
+      changed_when: false
+
+    - name: Kill rogue process
+      shell: kill -9 {{ rogue_process.stdout.split()[0] }}
+      when: rogue_process.stdout != ""
+
+    - name: Log remediation action
+      lineinfile:
+        path: /logs/audit.log
+        line: "{{ ansible_date_time.iso8601 }} | FM-02 | Rogue process terminated | {{ rogue_process.stdout }}"
+        create: yes
