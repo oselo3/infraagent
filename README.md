@@ -2,7 +2,7 @@
 
 **Autonomous AI incident response for air-gapped infrastructure.**
 
-InfraAgent watches production systems, detects failures, uses a locally-hosted LLM to diagnose root cause, and executes remediation — **fully offline, with no cloud dependency.** Low-risk failures are recovered autonomously; high-risk actions are gated behind operator approval. It was built for and tested on live national-scale computer-based testing (CBT) infrastructure.
+InfraAgent watches production systems, detects failures, uses a locally-hosted LLM to diagnose the root cause, and executes remediation — **fully offline, with no cloud dependency.** Low-risk failures are recovered autonomously; high-risk actions are gated behind operator approval. It was built for and tested on live national-scale computer-based testing (CBT) infrastructure.
 
 ![Python](https://img.shields.io/badge/python-3.11-blue)
 ![LLM](https://img.shields.io/badge/LLM-Mistral%207B%20(local)-orange)
@@ -25,7 +25,7 @@ So the constraint is hard: **autonomous detection and recovery, entirely inside 
 observe  →  detect  →  diagnose (LLM)  →  remediate  →  verify
 ```
 
-InfraAgent continuously collects system metrics, detects anomalies against alerting rules, hands the alert context to a **local LLM that reasons about root cause**, maps the diagnosis to an **Ansible remediation playbook**, executes it, and confirms recovery — all without leaving the air-gapped network.
+InfraAgent continuously collects system metrics, detects anomalies against alerting rules, hands the alert context to a **local LLM that reasons about the root cause**, maps the diagnosis to an **Ansible remediation playbook**, executes it, and confirms recovery — all without leaving the air-gapped network.
 
 ## Architecture
 
@@ -109,22 +109,18 @@ Every component runs **on-premises and offline** — no external API, no cloud L
 
 ## Why this is hard (and why it matters)
 
-Running an LLM reasoning loop **with zero internet**, on modest server hardware, fast enough to matter during a live exam, is the core engineering challenge. InfraAgent shows that autonomous, LLM-driven incident response is viable at the edge — in exactly the constrained, high-stakes environments that cloud AIOps can't reach.
+Running an LLM reasoning loop **with zero internet**, on modest server hardware, fast enough to matter during a live exam, is the core engineering challenge. InfraAgent shows that autonomous, LLM-driven incident response is viable at the edge, in exactly the constrained, high-stakes environments that cloud AIOps can't reach.
 
 ## Limitations & roadmap
-
-_(Honesty here is a strength — reviewers trust a README that names its limits.)_
 
 - **Fixed remediation catalogue.** The agent selects from a predefined set of Ansible playbooks; a failure with no matching playbook is escalated to the operator rather than resolved autonomously. Expanding coverage is ongoing.
 - **Single-node validation.** Tested end-to-end on one examination server. Fleet-wide coordination across all ~70 locations is future work.
 - **Discrete failure modes.** Classification is validated on four distinct modes; compound or cascading failures are not yet evaluated.
 - **Detection latency is interval-bound.** MTTD is partly a function of the 15s scrape and rule-evaluation cadence; tightening it trades off against alert noise.
 
-> _Confirm these match reality before committing — trim or adjust any that don't._
-
 ## About
 
-Built by **Ebenezer Olumeyan** as the capstone for a Professional Master of Information Technology (AI specialisation). The work grew out of operating national-scale CBT infrastructure — 70+ servers, ~70 locations, tens of thousands of candidates per cycle — where cloud tooling isn't an option and downtime isn't acceptable.
+Built by **Ebenezer Olumeyan** as the capstone for a Professional Master of Information Technology (AI specialisation). The work grew out of operating a national-scale CBT infrastructure, 70+ servers, ~70 locations, tens of thousands of candidates per cycle, where cloud tooling isn't an option and downtime isn't acceptable.
 
 📫 oselo3@gmail.com
 
