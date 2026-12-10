@@ -1,19 +1,209 @@
 ---
-- name: Identify and terminate rogue process
+# FM-02: terminate a runaway process.
+#
+# Runs against the HOST over SSH (inventory_host.ini), not inside the agent
+# container. The container has its own PID namespace and cannot see host
+# processes, so an in-container `ps` returns nothing and any kill based on it
+# is a silent no-op. See docs/LIMITATIONS.md.
+#
+# PRIVILEGE: this play runs UNPRIVILEGED, as the SSH service account. It can
+# therefore terminate only processes owned by that account. Running it with
+# `become` would require passwordless sudo for the service account, and
+# because Ansible wraps become in `/bin/sh -c`, such a rule cannot be scoped
+# to `kill` alone -- it amounts to granting the agent unrestricted root on an
+# examination server. That trade was declined. A root-owned runaway therefore
+# fails this play, which the agent records as FAILED in the audit log.
+# Routing that failure to the operator notification path is not yet wired.
+- name: Identify and terminate a rogue process
   hosts: exam_servers
-  become: yes
+  become: no
+  vars:
+    # Processes that must never be killed, however much CPU they use.
+    # The CBT application is the thing being protected; ollama is the model
+    # server whose own inference spike may be what triggered this alert.
+    protected_regex: 'docker|containerd|ollama|sshd|systemd|init|prometheus|alertmanager|node_exporter|cbt_exporter|ansible|apache2|httpd|mysqld|redis|cbt-web'
+    # Sustained CPU share, measured over a 2s interval, below which
+    # nothing is considered rogue.
+    min_cpu_percent: 50
+    # This play runs on the HOST, where /logs is only the container's mount
+    # point. Write to the real directory the container binds from.
+    audit_log: "{{ ansible_env.HOME }}/infraagent/logs/audit.log"
+
   tasks:
-    - name: Find top CPU consuming process
-      shell: ps aux --sort=-%cpu | awk 'NR==2{print $2, $11}'
-      register: rogue_process
+    - name: Sample CPU over an interval and shortlist candidates
+      # ps %CPU is a LIFETIME AVERAGE, which both flags processes that merely
+      # started (a 0.2s python reports ~85%) and hides a long-lived process
+      # that only recently began spinning. Both are wrong for this purpose, so
+      # CPU is measured as a delta of utime+stime from /proc over SAMPLE_SECS.
+      # The denylist is defence in depth, not the primary guard: during an
+      # earlier run the top consumer was this play's own Ansible module.
+      shell: |
+        set -uo pipefail
+        HZ=$(getconf CLK_TCK); INT=2
+        declare -A T
+        for f in /proc/[0-9]*/stat; do
+          p=${f#/proc/}; p=${p%/stat}
+          line=$(cat "$f" 2>/dev/null) || continue
+          rest=${line#*\) }; set -- $rest
+          T[$p]=$(( ${12} + ${13} ))
+        done
+        sleep $INT
+        for f in /proc/[0-9]*/stat; do
+          p=${f#/proc/}; p=${p%/stat}
+          [ -n "${T[$p]:-}" ] || continue
+          line=$(cat "$f" 2>/dev/null) || continue
+          rest=${line#*\) }; set -- $rest
+          d=$(( ${12} + ${13} - ${T[$p]} ))
+          [ "$d" -gt 0 ] || continue
+          pct=$(( d * 100 / (HZ * INT) ))
+          cmd=$(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | head -c 160)
+          [ -n "$cmd" ] || continue
+          printf '%s %s %s\n' "$pct" "$p" "$cmd"
+        done | sort -rn | head -20
+      args:
+        executable: /bin/bash
+      register: sampled
+      changed_when: false
+      failed_when: sampled.rc != 0
+
+    - name: Select highest-CPU process that is not protected
+      shell: |
+        set -uo pipefail
+        printf '%s\n' {{ sampled.stdout | quote }} \
+          | awk -v floor={{ min_cpu_percent }} '$1+0 > floor' \
+          | grep -Ev '{{ protected_regex }}' \
+          | awk '{pid=$2; pct=$1; $1=""; $2=""; sub(/^  /,""); print pid, pct, $0}' \
+          | head -1
+      args:
+        executable: /bin/bash
+      register: candidate
+      changed_when: false
+      failed_when: false
+
+    - name: Abort when no unprotected process qualifies
+      fail:
+        msg: >-
+          No unprotected process sustained above {{ min_cpu_percent }}% CPU
+          over a 2s sample. No action taken. Top sampled consumers were:
+          {{ sampled.stdout_lines[:5] | join(' / ') }}
+      when: candidate.stdout | trim == ""
+
+    - name: Record the target
+      set_fact:
+        rogue_pid: "{{ candidate.stdout.split()[0] }}"
+        rogue_cpu: "{{ candidate.stdout.split()[1] }}"
+        rogue_cmd: "{{ candidate.stdout.split()[2] }}"
+
+    - name: Resolve the target's process group
+      # A runaway is rarely one process. `stress --cpu 4` is a parent and four
+      # workers; killing the single highest consumer leaves the load running
+      # and the alert re-firing, which is how a remediation loop starts.
+      shell: "ps -o pgid= -p {{ rogue_pid }} | tr -d ' '"
+      args: { executable: /bin/bash }
+      register: pgid_out
       changed_when: false
 
-    - name: Kill rogue process
-      shell: kill -9 {{ rogue_process.stdout.split()[0] }}
-      when: rogue_process.stdout != ""
+    - name: Fail if the process group cannot be resolved
+      fail:
+        msg: "Could not resolve a process group for PID {{ rogue_pid }} ({{ rogue_cmd }})."
+      when: pgid_out.stdout | trim == ""
+
+    - name: List every member of the process group
+      shell: "ps -o pid=,args= -g {{ pgid_out.stdout | trim }} | head -40"
+      args: { executable: /bin/bash }
+      register: group_members
+      changed_when: false
+
+    - name: Refuse to kill a group containing a protected process
+      # Defence in depth: the top consumer may be unprotected while sharing a
+      # process group with something that must not be touched.
+      fail:
+        msg: >-
+          Process group {{ pgid_out.stdout | trim }} contains a protected
+          process; refusing to terminate it. Members:
+          {{ group_members.stdout_lines | join(' / ') }}
+      when: group_members.stdout is search(protected_regex)
+
+    - name: Terminate the process group
+      shell: "kill -TERM -{{ pgid_out.stdout | trim }} 2>/dev/null || true"
+      args: { executable: /bin/bash }
+
+    - name: Allow it to exit
+      wait_for: { timeout: 5 }
+
+    - name: Force-kill any survivors in the group
+      shell: "kill -9 -{{ pgid_out.stdout | trim }} 2>/dev/null || true"
+      args: { executable: /bin/bash }
+
+    - name: Check whether any group member survived
+      shell: "pgrep -g {{ pgid_out.stdout | trim }} | tr '\n' ' '"
+      args: { executable: /bin/bash }
+      register: survivors
+      changed_when: false
+      failed_when: false
+
+    - name: Identify the owner when processes survived
+      shell: "ps -o user= -p {{ survivors.stdout.split()[0] }} 2>/dev/null || echo unknown"
+      args: { executable: /bin/bash }
+      register: owner
+      changed_when: false
+      when: survivors.stdout | trim != ""
+
+    - name: Fail if processes survived
+      fail:
+        msg: >-
+          PIDs {{ survivors.stdout | trim }} in group
+          {{ pgid_out.stdout | trim }} survived SIGTERM and SIGKILL. Owned by
+          '{{ owner.stdout | trim }}'; this agent runs unprivileged and cannot
+          terminate them. Operator intervention required.
+      when: survivors.stdout | trim != ""
+
+    - name: Re-sample CPU to confirm the condition actually cleared
+      # The audit log previously recorded that an ACTION completed, never that
+      # the CONDITION resolved. Those are different claims, and only the second
+      # one means the incident is over.
+      shell: |
+        set -uo pipefail
+        HZ=$(getconf CLK_TCK); INT=2
+        declare -A T
+        for f in /proc/[0-9]*/stat; do
+          p=${f#/proc/}; p=${p%/stat}
+          line=$(cat "$f" 2>/dev/null) || continue
+          rest=${line#*\) }; set -- $rest
+          T[$p]=$(( ${12} + ${13} ))
+        done
+        sleep $INT
+        for f in /proc/[0-9]*/stat; do
+          p=${f#/proc/}; p=${p%/stat}
+          [ -n "${T[$p]:-}" ] || continue
+          line=$(cat "$f" 2>/dev/null) || continue
+          rest=${line#*\) }; set -- $rest
+          d=$(( ${12} + ${13} - ${T[$p]} ))
+          [ "$d" -gt 0 ] || continue
+          pct=$(( d * 100 / (HZ * INT) ))
+          cmd=$(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | head -c 160)
+          [ -n "$cmd" ] || continue
+          printf '%s %s %s\n' "$pct" "$p" "$cmd"
+        done | sort -rn | grep -Ev '{{ protected_regex }}' | head -5
+      args: { executable: /bin/bash }
+      register: after
+      changed_when: false
+      failed_when: false
+
+    - name: Fail if load did not clear
+      fail:
+        msg: >-
+          Terminated group {{ pgid_out.stdout | trim }}, but an unprotected
+          process is still above {{ min_cpu_percent }}% CPU:
+          {{ after.stdout_lines[:3] | join(' / ') }}. The condition has not
+          cleared; escalating rather than reporting success.
+      when: >-
+        after.stdout | trim != "" and
+        (after.stdout_lines[0].split()[0] | int) > (min_cpu_percent | int)
 
     - name: Log remediation action
-      lineinfile:
-        path: /logs/audit.log
-        line: "{{ ansible_date_time.iso8601 }} | FM-02 | Rogue process terminated | {{ rogue_process.stdout }}"
-        create: yes
+      shell: >-
+        echo "{{ ansible_date_time.iso8601 }} | FM-02 | Rogue process group terminated |
+        pgid={{ pgid_out.stdout | trim }} pid={{ rogue_pid }} cmd={{ rogue_cmd }}
+        cpu={{ rogue_cpu }}% verified=condition_cleared" >> {{ audit_log }}
+      args: { executable: /bin/bash }

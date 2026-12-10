@@ -1,13 +1,19 @@
 import os
 import subprocess
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 AUDIT_LOG = "/logs/audit.log"
 PLAYBOOK_DIR = "/ansible/playbooks"
 INVENTORY = "/ansible/inventory.ini"
 PRIVATE_KEY = "/root/.ssh/infraagent_key"
+
+# Playbooks that must run against the HOST rather than inside the agent
+# container. Anything that inspects or signals host processes belongs here:
+# the container has its own PID namespace, so `ansible_connection=local`
+# silently sees nothing.
+HOST_TARGETED = {"kill_rogue_process"}
 
 PLAYBOOK_MAP = {
     "restart_cbt_service": "restart_cbt_service.yml",
@@ -24,17 +30,25 @@ def run_playbook(playbook_name: str) -> dict:
 
     playbook_path = f"{PLAYBOOK_DIR}/{PLAYBOOK_MAP[playbook_name]}"
 
+    env = os.environ.copy()
+    if playbook_name in HOST_TARGETED:
+        inventory = "/ansible/inventory_host.ini"
+        env["ANSIBLE_CONFIG"] = "/ansible/ansible_host.cfg"
+    else:
+        inventory = INVENTORY
+
     try:
         result = subprocess.run(
             [
                 "ansible-playbook", playbook_path,
-                "-i", INVENTORY,
+                "-i", inventory,
                 "--private-key", PRIVATE_KEY,
                 "-v"
             ],
             capture_output=True,
             text=True,
-            timeout=120
+            timeout=120,
+            env=env
         )
         success = result.returncode == 0
         return {
@@ -107,11 +121,25 @@ def read_audit_log(lines: int = 50) -> str:
 
 
 def check_recurring_failure(failure_mode: str, window_minutes: int = 60) -> dict:
-    """Count previous occurrences of a failure mode in the audit log to detect recurrence."""
+    """Count occurrences of a failure mode within the last `window_minutes`.
+
+    The window is applied; an unwindowed count grows without bound over the
+    life of the log and makes every failure look like a recurrence.
+    """
+    cutoff = datetime.utcnow() - timedelta(minutes=window_minutes)
     try:
         with open(AUDIT_LOG, 'r') as f:
             lines = f.readlines()
-        recent = [l for l in lines if failure_mode in l]
+        recent = []
+        for l in lines:
+            if failure_mode not in l:
+                continue
+            stamp = l.split(" | ", 1)[0].strip().rstrip("Z")
+            try:
+                if datetime.fromisoformat(stamp) >= cutoff:
+                    recent.append(l)
+            except ValueError:
+                continue
         return {
             "failure_mode": failure_mode,
             "occurrences": len(recent),
