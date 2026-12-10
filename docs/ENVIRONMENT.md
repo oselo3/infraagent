@@ -1,0 +1,100 @@
+# Reference environment
+
+The exact environment in which InfraAgent's reported results were produced.
+Figures measured on a production examination machine; identifiers removed.
+
+Anything measured on different hardware should say so, because several of the
+findings below are properties of this class of machine rather than of the
+software.
+
+## Host
+
+The examination "servers" are laptops, selected for portability across roughly
+seventy sites rather than for throughput.
+
+| | |
+| --- | --- |
+| Machine | HP ProBook 440 14-inch G11 (DMI chassis type 10, notebook) |
+| CPU | Intel Core Ultra 7 155U |
+| Topology | 12 cores / 14 threads — 2 performance cores with SMT, 10 efficiency cores |
+| Frequency | 400 MHz – 4.8 GHz |
+| Cache | L2 10 MiB (5 instances), L3 12 MiB |
+| Governor | `powersave` |
+| Memory | 15.8 GB, 4 GB swap |
+| Storage | 954 GB NVMe; 98 GB LVM root, 36% used |
+| OS | Ubuntu 24.04.2 LTS, kernel 6.8.0-139-generic |
+| Network | one wired interface up; Wi-Fi down |
+| Battery | 56 Wh, 36 cycles, no measurable capacity loss, held at 88% on AC |
+
+Two consequences matter for anyone reproducing this work.
+
+**The hybrid core topology breaks aggregate CPU alerting.** Ten of the twelve
+cores are efficiency cores. Synthetic load distributes across them, so
+`avg(rate(node_cpu_seconds_total{mode="idle"}[1m]))` over 14 logical CPUs stays
+low while performance cores are saturated. A conventional 85% threshold never
+fires on this hardware. The rule in `prometheus/alert_rules.yml` is calibrated
+to 40% against a measured peak of roughly 49%, and **must be recalibrated for
+any different processor**. The governor compounds this and has not yet been
+measured as a variable.
+
+**The battery is an integrated UPS.** Against unstable grid power, every site
+has roughly two to three hours of ride-through with no additional hardware.
+After a deployment cycle `ENERGY_FULL` still equalled `ENERGY_FULL_DESIGN`.
+
+## Co-resident workload
+
+InfraAgent does not run alone. The measured resource figures include contention
+with the examination application on the same machine:
+
+- PHP/Apache application container
+- MySQL 5.5
+- Redis 6 (Alpine)
+
+Reproducing the resource claims without a co-resident workload will produce
+optimistic numbers. A representative stand-in of the same shape is the right
+substitute; the application itself is not redistributable.
+
+## Container images
+
+Pinned by digest in `docker-compose.yml` to the exact images that produced the
+reported results.
+
+| Image | Digest |
+| --- | --- |
+| `prom/prometheus` | `sha256:c6b27ea434f8389bfe233fbc7be381cf50587c286e871bc842008f5a1b1908a7` |
+| `prom/alertmanager` | `sha256:9e082985f56f4c8c9f724e18f2288c6708f472e56a5286b8863d080434ea065d` |
+| `prom/node-exporter` | `sha256:e9cff4fc67b1818f8c97adb115b9f12c9a54b533de86765d4a0effc01b357205` |
+
+## Model
+
+| | |
+| --- | --- |
+| Model | `mistral:latest`, pulled 5 July 2026 |
+| Digest | `6577803aa9a036369e481d648a2baebb381ebc6e897f2bb9a766a2aa7bfbc1cf` |
+| Parameters | 7.2B |
+| Format | GGUF |
+| Quantisation | Q4_K_M |
+| On disk | 4,372,824,384 bytes (4.4 GB) |
+| Context length | 32,768 |
+| Embedding length | 4,096 |
+| Inference | CPU only, via Ollama |
+
+`mistral:latest` is a moving tag, so verify the digest rather than trusting the
+name:
+
+```
+ollama pull mistral
+curl -s localhost:11434/api/tags | grep -o '"digest":"[^"]*"'
+# expect 6577803aa9a036369e481d648a2baebb381ebc6e897f2bb9a766a2aa7bfbc1cf
+```
+
+A different digest is not necessarily wrong, but it is a different model, and
+any classification result obtained with it should be reported as such.
+
+## Known gaps
+
+- Resource overhead was measured under light load, not during a live examination.
+- The CPU governor has not been varied; `powersave` on hybrid silicon plausibly
+  affects both inference latency and the utilisation signal FM-02 reads.
+- Prometheus retention is 7 days on a 98 GB volume, so longer-range alert
+  history was not retained.

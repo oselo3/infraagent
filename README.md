@@ -94,10 +94,12 @@ InfraAgent was validated **end-to-end on a live production examination server (I
 | Remediation & Execution | Ansible (via Docker socket) |
 | Audit & Notification | Structured local logging (on-device) |
 | Runtime substrate | Docker Compose |
-| Host | Intel Core Ultra 7 155U · Ubuntu 24.04 LTS |
+| Host | HP ProBook 440 G11 · Intel Core Ultra 7 155U · Ubuntu 24.04 LTS |
 | Language | Python 3.11 |
 
 Every component runs **on-premises and offline** — no external API, no cloud LLM, no egress.
+
+The exact validated environment — hardware, container digests, model digest and quantisation, and the co-resident workload the measurements include — is recorded in [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md).
 
 ## How it works
 
