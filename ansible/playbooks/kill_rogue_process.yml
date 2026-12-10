@@ -21,7 +21,15 @@
     # Processes that must never be killed, however much CPU they use.
     # The CBT application is the thing being protected; ollama is the model
     # server whose own inference spike may be what triggered this alert.
-    protected_regex: 'docker|containerd|ollama|sshd|systemd|init|prometheus|alertmanager|node_exporter|cbt_exporter|ansible|apache2|httpd|mysqld|redis|cbt-web'
+    protected_regex_base: 'docker|containerd|ollama|sshd|systemd|init|prometheus|alertmanager|node_exporter|cbt_exporter|ansible|apache2|httpd|mysqld|redis|cbt-web'
+    # Site-specific names to protect in addition to the list above: the real
+    # container, service or process names at THIS deployment. Set per site;
+    # the published default is empty so no deployment's names leak into the
+    # repository. Pipe-separate several, e.g. 'myapp|myapp-db'.
+    protected_regex_extra: ''
+    protected_regex: >-
+      {{ protected_regex_base }}{{ '|' ~ protected_regex_extra
+         if protected_regex_extra | length > 0 else '' }}
     # Sustained CPU share, measured over a 2s interval, below which
     # nothing is considered rogue.
     min_cpu_percent: 50
