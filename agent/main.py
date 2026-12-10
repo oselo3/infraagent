@@ -8,6 +8,10 @@ from prompts import SYSTEM_PROMPT
 
 app = FastAPI(title="InfraAgent", version="1.0.0")
 
+# Name of the CBT application container this agent watches. Override per
+# deployment: CBT_CONTAINER=<your container name> in the environment.
+CBT_CONTAINER = os.environ.get("CBT_CONTAINER", "cbt-web-1")
+
 # Local, offline LLM inference — no internet call is ever made.
 llm = OllamaLLM(
     model="mistral",
@@ -84,12 +88,15 @@ Classify this alert and select the appropriate remediation action.
                 f.write(f"Proposed action: {playbook}\n")
                 f.write(f"Reasoning: {reasoning}\n")
                 f.write(f"\n")
-                f.write(f"ACTION NEEDED: Check network cables, router, and switch at this location for connectivity issues.\n")
+                f.write(f"ACTION NEEDED: The monitoring target is not responding. Check that the\n")
+                f.write(f"server is powered and reachable, that the exporter is running, and that\n")
+                f.write(f"local network cabling and the switch are sound.\n")
                 f.write(f"Once checked, type Y to approve or N to reject at the prompt below.\n")
 
             notify_result = notify_operator(
-                f"INFRAAGENT ALERT: {alert_name} detected. Check network cables, router, and switch "
-                f"at this location. Run 'agent-check' on this server, then type Y or N when prompted."
+                f"INFRAAGENT ALERT: {alert_name} detected. The monitoring target is not responding: "
+                f"check the server, the exporter and local network hardware. "
+                f"Run 'agent-check' on this server, then type Y or N when prompted."
             )
             write_audit_log({
                 "failure_mode": failure_mode,
@@ -174,14 +181,14 @@ async def get_status():
     import requests
 
     try:
+        # The CBT application is a container, not a systemd unit. The previous
+        # implementation shelled out to `systemctl is-active` over SSH and could
+        # only ever return "unknown" or "inactive".
         cbt_check = subprocess.run(
-            ["ssh", "-i", "/root/.ssh/infraagent_key",
-             "-o", "StrictHostKeyChecking=no",
-             "opsadmin@host.docker.internal",
-             "systemctl is-active cbt-application"],
+            ["/usr/bin/docker", "inspect", "-f", "{{.State.Status}}", CBT_CONTAINER],
             capture_output=True, text=True, timeout=10
         )
-        cbt_status = cbt_check.stdout.strip()
+        cbt_status = cbt_check.stdout.strip() or "unknown"
     except Exception as e:
         cbt_status = f"unknown ({str(e)})"
 

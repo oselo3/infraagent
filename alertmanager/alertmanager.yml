@@ -4,7 +4,9 @@ global:
 route:
   group_by: ['failure_mode', 'severity']
   group_wait: 10s
-  group_interval: 30s
+  # 30s here re-notified the agent while a restart was still settling, which
+  # fed the July 2026 remediation loop. 5m gives recovery time to take effect.
+  group_interval: 5m
   repeat_interval: 1h
   receiver: 'infraagent-webhook'
 

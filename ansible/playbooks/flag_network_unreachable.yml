@@ -4,10 +4,7 @@
   connection: local
   tasks:
     - name: Write network alert to audit log
-      lineinfile:
-        path: /logs/audit.log
-        line: "{{ lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }} | FM-03 | NETWORK UNREACHABLE | REQUIRES PHYSICAL INTERVENTION | AWAITING OPERATOR APPROVAL"
-        create: yes
+      shell: echo "{{ lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }} | FM-03 | NETWORK UNREACHABLE | REQUIRES PHYSICAL INTERVENTION | AWAITING OPERATOR APPROVAL" >> /logs/audit.log
 
     - name: Create operator alert file
       copy:

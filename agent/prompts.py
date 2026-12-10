@@ -11,7 +11,7 @@ Your job is to:
 FAILURE MODE CATALOGUE:
 - FM-01: CBT service/application crash -> restart_cbt_service
 - FM-02: High CPU or RAM usage -> kill_rogue_process
-- FM-03: Network unreachability -> flag_network_unreachable (REQUIRES APPROVAL)
+- FM-03: Monitoring target unreachable, exporter or host not responding -> flag_network_unreachable (REQUIRES APPROVAL)
 - FM-04: Application-level error -> restart_app_capture_log
 
 RULES:

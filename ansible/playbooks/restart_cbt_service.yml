@@ -14,8 +14,20 @@
       retries: 10
       delay: 5
 
+    - name: Wait for the CBT application to answer over HTTP
+      # The container reports `running` before Apache serves a request. Logging
+      # success at that point leaves the alert firing, which re-triggers this
+      # playbook: on 9 July 2026 that loop restarted the application 1,282 times
+      # in eleven hours, every one recorded as SUCCESS.
+      shell: curl -s -o /dev/null -w "%{http_code}" --connect-timeout 3 http://172.17.0.1/
+      register: http_check
+      until: http_check.stdout in ["200", "301", "302"]
+      retries: 15
+      delay: 3
+      ignore_errors: yes
+
     - name: Log remediation action
-      lineinfile:
-        path: /logs/audit.log
-        line: "{{ ansible_date_time.iso8601 }} | FM-01 | CBT web container restarted | {{ container_status.stdout | default('unknown') }}"
-        create: yes
+      shell: >-
+        echo "{{ ansible_date_time.iso8601 }} | FM-01 | CBT web container restarted |
+        container={{ container_status.stdout | default('unknown') }}
+        http={{ http_check.stdout | default('no response') }}" >> /logs/audit.log

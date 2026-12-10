@@ -16,7 +16,9 @@ groups:
       # FM-01: CBT HTTP not responding
       - alert: CBTHTTPDown
         expr: cbt_http_up == 0
-        for: 30s
+        # 45s outlasts a normal restart, so a recovery in progress does not
+        # re-fire the alert that triggered it.
+        for: 45s
         labels:
           severity: critical
           failure_mode: FM-01
@@ -48,16 +50,22 @@ groups:
           summary: "High memory usage detected"
           description: "Memory usage is {{ $value | printf \"%.1f\" }}% on {{ $labels.instance }}"
 
-      # FM-03: Network unreachability
-      - alert: NetworkUnreachable
+      # FM-03: monitoring target unreachable.
+      # NOTE ON NAMING: this fires when Prometheus cannot scrape the exporter,
+      # which means the exporter process or the host has failed. It does NOT
+      # detect loss of site network connectivity: Prometheus runs on the same
+      # isolated machine, so a genuine site-level partition is invisible from
+      # inside it, by construction. The mechanism is sound; the original name
+      # claimed more than it detects.
+      - alert: MonitoringTargetUnreachable
         expr: up{job="exam_server"} == 0
         for: 2m
         labels:
           severity: critical
           failure_mode: FM-03
         annotations:
-          summary: "Server unreachable"
-          description: "Server {{ $labels.instance }} has been unreachable for over 2 minutes"
+          summary: "Monitoring target unreachable"
+          description: "Prometheus has been unable to scrape {{ $labels.instance }} for over 2 minutes; the exporter or the host is not responding"
 
       # FM-04: Application error
       - alert: CBTApplicationError

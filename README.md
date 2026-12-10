@@ -17,7 +17,7 @@ Mainstream AIOps — Datadog, PagerDuty, incident copilots — assumes two thing
 
 The target environment is a national-scale CBT deployment: up to **60,000 candidates per exam cycle** across **70+ servers** and **~70 physical locations**, running **air-gapped** (no internet egress) on **unstable grid power**. When a service dies mid-exam, every minute is lost candidate time and, at scale, a logistical and reputational crisis. There is no engineer standing at every location, and nothing is allowed to phone home.
 
-So the constraint is hard: **autonomous detection and recovery, entirely inside the air gap, on commodity server hardware.** That rules out every cloud AIOps product on the market — and it's exactly the gap InfraAgent fills.
+So the constraint is hard: **autonomous detection and recovery, entirely inside the air gap, on the commodity laptops that serve as examination-centre servers.** That rules out every cloud AIOps product on the market — and it's exactly the gap InfraAgent fills.
 
 ## What it does
 
@@ -79,7 +79,7 @@ InfraAgent was validated **end-to-end on a live production examination server (I
 |--------------|-------------|------|------|-------------------------|--------|
 | **FM-01** | CBT application crash | ~45s | ~30s | Correct — `restart_cbt_service` | ✅ PASS |
 | **FM-02** | High CPU usage | ~75s | not yet measured | Correct — `kill_rogue_process` | ✅ remediation verified 2026-12-10 (manual trigger) |
-| **FM-03** | Network unreachability | ~150s | operator-dependent | Correct — `flag_network_unreachable` | ✅ PASS |
+| **FM-03** | Monitoring target unreachable | ~150s | operator-dependent | Correct — `flag_network_unreachable` | ✅ PASS |
 | **FM-04** | Application-level error | ~15s | ~45s | Correct — `restart_app_capture_log` | ⚠️ VIA INJECTED ALERT — see Limitations |
 
 **Headline result:** InfraAgent detected and routed all four failure modes to the correct playbook, autonomously recovering FM-01 in **≤30 seconds** from alert receipt. See Limitations for what this does and does not establish. The one high-risk mode — network unreachability, which can require physical intervention — was correctly **withheld for operator approval** rather than acted on blindly, exactly as the risk-gating design intends.
@@ -104,12 +104,12 @@ Every component runs **on-premises and offline** — no external API, no cloud L
 1. **Collect.** Node Exporter (`:9100`) exposes system metrics while a custom **CBT Exporter** adds application-level health — whether the CBT container is running and whether it answers HTTP on `:80`. Prometheus scrapes both every 15 seconds.
 2. **Detect & correlate.** Prometheus evaluates alert rules; Alertmanager deduplicates and groups related alerts so a service crash and its downstream HTTP failure become **one** incident, not an alert storm, before routing a structured payload onward.
 3. **Reason & decide.** A LangChain agent passes the payload to a local Mistral 7B model (via Ollama, fully offline), which classifies the failure by type and severity, selects the matching Ansible playbook, and assigns a risk level.
-4. **Remediate.** Low-risk failures (service crash, high CPU, application errors) are fixed autonomously via Ansible through the Docker socket. High-risk failures (e.g. network unreachability, which may need physical intervention) pause for **operator approval** before anything runs — the system never takes irreversible action unattended.
+4. **Remediate.** Low-risk failures (service crash, high CPU, application errors) are fixed autonomously via Ansible through the Docker socket. High-risk failures (e.g. a monitoring target that stops responding, which may need physical intervention) pause for **operator approval** before anything runs — the system never takes irreversible action unattended.
 5. **Audit.** Every action is written to a structured, append-only local audit log during the exam. Post-exam off-box summary delivery is designed but not implemented.
 
 ## Why this is hard (and why it matters)
 
-Running an LLM reasoning loop **with zero internet**, on modest server hardware, fast enough to matter during a live exam, is the core engineering challenge. InfraAgent shows that autonomous, LLM-driven incident response is viable at the edge, in exactly the constrained, high-stakes environments that cloud AIOps can't reach.
+Running an LLM reasoning loop **with zero internet**, on mobile-class CPU hardware chosen for portability rather than throughput, fast enough to matter during a live exam, is the core engineering challenge. InfraAgent shows that autonomous, LLM-driven incident response is viable at the edge, in exactly the constrained, high-stakes environments that cloud AIOps can't reach.
 
 ## Limitations & roadmap
 

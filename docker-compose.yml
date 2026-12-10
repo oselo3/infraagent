@@ -5,7 +5,8 @@ networks:
 services:
 
   node-exporter:
-    image: prom/node-exporter:latest
+    # Pinned to the exact image that produced the reported results.
+    image: prom/node-exporter@sha256:e9cff4fc67b1818f8c97adb115b9f12c9a54b533de86765d4a0effc01b357205
     container_name: node-exporter
     restart: unless-stopped
     networks:
@@ -27,7 +28,8 @@ services:
           cpus: '0.5'
 
   prometheus:
-    image: prom/prometheus:latest
+    # Pinned to the exact image that produced the reported results.
+    image: prom/prometheus@sha256:c6b27ea434f8389bfe233fbc7be381cf50587c286e871bc842008f5a1b1908a7
     container_name: prometheus
     restart: unless-stopped
     networks:
@@ -49,7 +51,8 @@ services:
           cpus: '1'
 
   alertmanager:
-    image: prom/alertmanager:latest
+    # Pinned to the exact image that produced the reported results.
+    image: prom/alertmanager@sha256:9e082985f56f4c8c9f724e18f2288c6708f472e56a5286b8863d080434ea065d
     container_name: alertmanager
     restart: unless-stopped
     networks:
