@@ -50,7 +50,7 @@ flowchart TD
         D[Ansible via Docker socket]
     end
     subgraph L5["Layer 5 · Audit &amp; Notification"]
-        E[Structured local audit log<br/>Telegram summary after exam]
+        E[Structured local audit log<br/>append-only, on-device]
     end
 
     A --> B
@@ -69,20 +69,20 @@ flowchart TD
     style C fill:#f97316,stroke:#c2410c,color:#fff
 ```
 
-All inference at Layer 3 runs **on-device** — no internet is required at any point during an exam. Because the server is air-gapped while an exam is live, notifications are **deferred**: incidents are written to a local audit log in real time, then dispatched via Telegram once the session ends and connectivity is restored.
+All inference at Layer 3 runs **on-device** — no internet is required at any point during an exam. Because the server is air-gapped while an exam is live, incidents are written to a local append-only audit log in real time. Off-box delivery of a post-exam summary is designed but **not implemented** (see Limitations).
 
 ## Failure modes tested
 
-InfraAgent was validated **end-to-end on a live production HP ProLiant server (Ubuntu 24.04 LTS)** across four real failure modes. Each was triggered, detected, classified, and — where safe to do so — remediated autonomously. Metrics follow the standard **MTTD** (mean time to detect) and **MTTR** (mean time to recover) definitions.
+InfraAgent was validated **end-to-end on a live production examination server (Intel Core Ultra 7 155U, Ubuntu 24.04 LTS)** across four real failure modes. Each was triggered, detected, classified, and — where safe to do so — remediated autonomously. Metrics follow the standard **MTTD** (mean time to detect) and **MTTR** (mean time to recover) definitions.
 
 | Failure mode | Description | MTTD | MTTR | Classification & action | Result |
 |--------------|-------------|------|------|-------------------------|--------|
-| **FM-01** | CBT application crash | ~15s | ~30s | Correct — `restart_cbt_service` | ✅ PASS |
-| **FM-02** | High CPU usage | ~75s | ~90s | Correct — `kill_rogue_process` | ✅ PASS |
+| **FM-01** | CBT application crash | ~45s | ~30s | Correct — `restart_cbt_service` | ✅ PASS |
+| **FM-02** | High CPU usage | ~75s | n/a | Correct — `kill_rogue_process` | ⚠️ DETECTION ONLY — remediation unverified, see Limitations |
 | **FM-03** | Network unreachability | ~150s | operator-dependent | Correct — `flag_network_unreachable` | ✅ PASS |
-| **FM-04** | Application-level error | ~15s | ~45s | Correct — `restart_app_capture_log` | ✅ PASS |
+| **FM-04** | Application-level error | ~15s | ~45s | Correct — `restart_app_capture_log` | ⚠️ VIA INJECTED ALERT — see Limitations |
 
-**Headline result:** InfraAgent detected and **correctly classified all four failure modes**, autonomously recovering every remediable case in **≤90 seconds**. The one high-risk mode — network unreachability, which can require physical intervention — was correctly **withheld for operator approval** rather than acted on blindly, exactly as the risk-gating design intends.
+**Headline result:** InfraAgent detected and routed all four failure modes to the correct playbook, autonomously recovering FM-01 in **≤30 seconds** from alert receipt. See Limitations for what this does and does not establish. The one high-risk mode — network unreachability, which can require physical intervention — was correctly **withheld for operator approval** rather than acted on blindly, exactly as the risk-gating design intends.
 
 ## Tech stack
 
@@ -92,9 +92,9 @@ InfraAgent was validated **end-to-end on a live production HP ProLiant server (U
 | Monitoring & Alert Correlation | Prometheus, Alertmanager |
 | AI Reasoning & Decision | LangChain, Ollama, Mistral 7B (local inference) |
 | Remediation & Execution | Ansible (via Docker socket) |
-| Audit & Notification | Structured local logging, Telegram (deferred) |
+| Audit & Notification | Structured local logging (on-device) |
 | Runtime substrate | Docker Compose |
-| Host | HP ProLiant · Ubuntu 24.04 LTS |
+| Host | Intel Core Ultra 7 155U · Ubuntu 24.04 LTS |
 | Language | Python 3.11 |
 
 Every component runs **on-premises and offline** — no external API, no cloud LLM, no egress.
@@ -105,7 +105,7 @@ Every component runs **on-premises and offline** — no external API, no cloud L
 2. **Detect & correlate.** Prometheus evaluates alert rules; Alertmanager deduplicates and groups related alerts so a service crash and its downstream HTTP failure become **one** incident, not an alert storm, before routing a structured payload onward.
 3. **Reason & decide.** A LangChain agent passes the payload to a local Mistral 7B model (via Ollama, fully offline), which classifies the failure by type and severity, selects the matching Ansible playbook, and assigns a risk level.
 4. **Remediate.** Low-risk failures (service crash, high CPU, application errors) are fixed autonomously via Ansible through the Docker socket. High-risk failures (e.g. network unreachability, which may need physical intervention) pause for **operator approval** before anything runs — the system never takes irreversible action unattended.
-5. **Audit & notify.** Every action is written to a structured local audit log during the exam; a full incident-and-resolution summary is sent via Telegram once the exam ends and connectivity returns.
+5. **Audit.** Every action is written to a structured, append-only local audit log during the exam. Post-exam off-box summary delivery is designed but not implemented.
 
 ## Why this is hard (and why it matters)
 
@@ -117,6 +117,10 @@ Running an LLM reasoning loop **with zero internet**, on modest server hardware,
 - **Single-node validation.** Tested end-to-end on one examination server. Fleet-wide coordination across all ~70 locations is future work.
 - **Discrete failure modes.** Classification is validated on four distinct modes; compound or cascading failures are not yet evaluated.
 - **Detection latency is interval-bound.** MTTD is partly a function of the 15s scrape and rule-evaluation cadence; tightening it trades off against alert noise.
+- **FM-02 remediation is unverified.** Detection and classification were confirmed, but the `kill_rogue_process` playbook has not been shown to terminate a host process: the agent image ships without `procps` and the container runs in its own PID namespace, so the play's process lookup returns empty and the kill is skipped while the play still exits 0. Treat FM-02 as detection-only until this is fixed and retested.
+- **FM-04 was exercised by injected alert.** The `cbt_app_errors_total` metric is a hardcoded placeholder not yet wired to the application's error log, so the FM-04 alert cannot fire from real application errors. The reported result comes from a hand-constructed payload POSTed to the agent's `/alert` endpoint.
+- **Classification accuracy is not yet measured.** The alert payload carries a `failure_mode` label that is passed through into the model prompt, so reported agreement does not establish the model's ability to classify unlabelled alerts. A held-out evaluation with labels stripped, and comparison against non-LLM baselines, is outstanding.
+- **Off-box notification is not implemented.** Post-exam delivery of an incident summary is part of the design but no such code exists in this repository.
 
 ## About
 
