@@ -177,7 +177,7 @@ async def get_status():
         cbt_check = subprocess.run(
             ["ssh", "-i", "/root/.ssh/infraagent_key",
              "-o", "StrictHostKeyChecking=no",
-             "dlcadmin@host.docker.internal",
+             "opsadmin@host.docker.internal",
              "systemctl is-active cbt-application"],
             capture_output=True, text=True, timeout=10
         )
