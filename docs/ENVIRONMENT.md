@@ -41,6 +41,32 @@ measured as a variable.
 has roughly two to three hours of ride-through with no additional hardware.
 After a deployment cycle `ENERGY_FULL` still equalled `ENERGY_FULL_DESIGN`.
 
+## Benchmark machine
+
+Evaluation runs use a second, identically specified machine rather than the
+production one, so that measurements are repeatable and nothing depends on an
+estate being decommissioned. Differences from the reference host above:
+
+| | Reference host | Benchmark host |
+| --- | --- | --- |
+| Machine | HP ProBook 440 14-inch G11 | identical |
+| CPU | Core Ultra 7 155U, 14 threads | identical |
+| Memory | 15,818,836 kB | 15,818,968 kB |
+| Governor | `powersave` | `powersave` |
+| OS | Ubuntu 24.04.2, kernel 6.8.0-139 | Ubuntu 24.04.3, kernel 6.8.0-79 |
+| CBT stack | running | running |
+| Inference | CPU only | CPU only |
+
+The kernel on the benchmark host is older, and the OS point release differs.
+Neither is expected to matter; both are recorded so that the claim is checkable
+rather than assumed.
+
+Latency figures depend on whether the CBT application is running during a
+measurement. With it running, the number reflects deployment contention and
+supports the viability claim. With it stopped, the number characterises the
+model alone and supports model-to-model comparison. Every reported latency
+states which.
+
 ## Co-resident workload
 
 InfraAgent does not run alone. The measured resource figures include contention
