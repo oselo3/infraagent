@@ -73,6 +73,15 @@ services:
       dockerfile: Dockerfile
     container_name: infraagent
     restart: unless-stopped
+    environment:
+      # Container the agent watches. Set to your own application's name.
+      CBT_CONTAINER: ${CBT_CONTAINER:-cbt-web-1}
+      # Seconds to wait for an operator before proceeding with the action the
+      # alert rule indicates. 0 waits indefinitely.
+      INFRAAGENT_APPROVAL_TIMEOUT: ${INFRAAGENT_APPROVAL_TIMEOUT:-300}
+      # 1 asks the model for a one-line audit-log justification after acting.
+      # Adds 20-35s per alert and never affects the action taken.
+      INFRAAGENT_NARRATE: ${INFRAAGENT_NARRATE:-0}
     networks:
       - infraagent-net
     ports:
