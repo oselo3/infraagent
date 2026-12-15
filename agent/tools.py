@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import json
 from datetime import datetime, timedelta
@@ -14,6 +15,95 @@ PRIVATE_KEY = "/root/.ssh/infraagent_key"
 # the container has its own PID namespace, so `ansible_connection=local`
 # silently sees nothing.
 HOST_TARGETED = {"kill_rogue_process"}
+
+# ---------------------------------------------------------------- routing
+#
+# The alert rule names the condition it detects, and writes that as the
+# `failure_mode` label. Routing on that label is both faster and more accurate
+# than asking a model to re-derive it: measured over 243 unlabelled alerts, a
+# lookup on the alert name scores 0.959 against 0.745-0.823 for Mistral 7B
+# (see experiments/). The model is consulted only where the label cannot
+# express the answer, and never gets to choose outside the catalogue.
+
+CATALOGUE = {
+    "FM-01": "restart_cbt_service",
+    "FM-02": "kill_rogue_process",
+    "FM-03": "flag_network_unreachable",
+    "FM-04": "restart_app_capture_log",
+}
+
+# FM-03 is risk-gated by design: it may require physical intervention, so it is
+# never auto-executed on first pass.
+APPROVAL_REQUIRED = {"FM-03"}
+AUTO_EXECUTE = set(CATALOGUE) - APPROVAL_REQUIRED
+
+# An alert carrying BOTH a saturation signal and a service-down signal cannot be
+# routed by name alone, because the name reflects whichever rule fired. These
+# are the cases the model is better at: 0.900 against 0.667 for the lookup.
+SATURATION_CUE = re.compile(r"cpu|memory|oom|saturat", re.I)
+SERVICE_DOWN_CUE = re.compile(
+    r"not responding|not answering|unresponsive|health check failing|"
+    r"stopped running|serving 500", re.I)
+TIEBREAK_CANDIDATES = ("FM-01", "FM-02")
+
+
+def is_ambiguous(description: str) -> bool:
+    """True when both a saturation and a service-down signal are present."""
+    d = description or ""
+    return bool(SATURATION_CUE.search(d) and SERVICE_DOWN_CUE.search(d))
+
+
+def route_alert(failure_mode: str, description: str, tiebreak=None) -> dict:
+    """Decide the action for an alert. Deterministic unless the alert is ambiguous.
+
+    `tiebreak` is an optional callable returning a failure mode for ambiguous
+    alerts. Its answer is accepted only if it names one of TIEBREAK_CANDIDATES;
+    anything else, including an exception, falls back to the rule's own label.
+    The model can therefore never introduce a mode the catalogue does not hold.
+
+    Returns mode, playbook, source and requires_approval. An alert outside the
+    catalogue returns mode ESCALATE and no playbook: it is never auto-remediated.
+    """
+    if failure_mode not in CATALOGUE:
+        return {"mode": "ESCALATE", "playbook": None, "source": "closed-catalogue",
+                "requires_approval": True}
+
+    mode, source = failure_mode, "alert-rule"
+    if tiebreak is not None and is_ambiguous(description):
+        try:
+            answer = (tiebreak(description) or "").strip().upper()
+        except Exception:
+            answer = ""
+        if answer in TIEBREAK_CANDIDATES:
+            mode, source = answer, "model-tiebreak"
+        else:
+            source = "alert-rule (tiebreak unusable)"
+
+    return {"mode": mode, "playbook": CATALOGUE[mode], "source": source,
+            "requires_approval": mode in APPROVAL_REQUIRED}
+
+
+def parse_pending(content: str) -> dict:
+    """Read a pending-approval file into its fields.
+
+    playbook is None when the file records no mapped action. An earlier version
+    of the approval endpoint substituted a default playbook in that case, which
+    meant approving "no action available" executed something. Returning None is
+    the whole point: the caller must handle absence rather than paper over it.
+    """
+    out = {"alert": None, "mode": None, "playbook": None, "token": None, "source": None}
+    keys = {"Alert": "alert", "Failure mode": "mode", "Proposed action": "playbook",
+            "Token": "token", "Routed by": "source"}
+    for line in (content or "").splitlines():
+        for prefix, key in keys.items():
+            if line.startswith(prefix + ":"):
+                out[key] = line.split(":", 1)[1].strip() or None
+    if out["playbook"] in ("NONE", "None", "none", ""):
+        out["playbook"] = None
+    if out["playbook"] is not None and out["playbook"] not in PLAYBOOK_MAP:
+        out["playbook"] = None      # never execute a name the catalogue lacks
+    return out
+
 
 PLAYBOOK_MAP = {
     "restart_cbt_service": "restart_cbt_service.yml",

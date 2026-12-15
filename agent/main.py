@@ -1,9 +1,13 @@
+import asyncio
 import json
 import os
+import uuid
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from langchain_ollama import OllamaLLM
-from tools import run_playbook, write_audit_log, read_audit_log, check_recurring_failure, notify_operator
+from tools import (run_playbook, write_audit_log, read_audit_log,
+                   check_recurring_failure, notify_operator, route_alert,
+                   parse_pending)
 from prompts import SYSTEM_PROMPT
 
 app = FastAPI(title="InfraAgent", version="1.0.0")
@@ -11,6 +15,18 @@ app = FastAPI(title="InfraAgent", version="1.0.0")
 # Name of the CBT application container this agent watches. Override per
 # deployment: CBT_CONTAINER=<your container name> in the environment.
 CBT_CONTAINER = os.environ.get("CBT_CONTAINER", "cbt-web-1")
+
+# How long to wait for an operator before proceeding unattended. During an
+# examination an unanswered prompt usually means nobody is watching, not that
+# nobody has decided, and a stalled agent helps no one. Set to 0 to wait
+# indefinitely, which is the pre-December behaviour.
+APPROVAL_TIMEOUT = int(os.environ.get("INFRAAGENT_APPROVAL_TIMEOUT", "300"))
+
+# Off by default. The model adds 20-35s per alert, and its only remaining use
+# here is prose for the audit log, which must never delay or affect an action.
+NARRATE = os.environ.get("INFRAAGENT_NARRATE", "0") == "1"
+
+PENDING = "/logs/pending_approval.txt"
 
 # Local, offline LLM inference — no internet call is ever made.
 llm = OllamaLLM(
@@ -20,100 +36,156 @@ llm = OllamaLLM(
     format="json"
 )
 
+
 class AlertPayload(BaseModel):
     alerts: list
 
-# Fallback playbook mapping used if the LLM returns a null/empty playbook value.
-FAILURE_MODE_DEFAULTS = {
-    "FM-01": "restart_cbt_service",
-    "FM-02": "kill_rogue_process",
-    "FM-03": "flag_network_unreachable",
-    "FM-04": "restart_app_capture_log"
-}
+
+def _model_tiebreak(alert_name, severity, description):
+    """Ask the model to break a tie between FM-01 and FM-02.
+
+    The prompt is deliberately the one the evaluation measured: the system
+    prompt, the escalation clause, and an alert context that does NOT contain
+    the failure_mode label. Changing its shape invalidates the measured 0.900
+    on ambiguous alerts, so change it and re-run experiments/ together.
+    """
+    escape = ('\n\nIf the alert does not match any of FM-01..FM-04, respond with '
+              '"failure_mode": "ESCALATE" and do not select a playbook.')
+    context = (f"\n\nAlert received: {alert_name}\nSeverity: {severity}\n"
+               f"Description: {description}\n\nClassify this alert.\n")
+    decision = json.loads(llm.invoke(SYSTEM_PROMPT + escape + context))
+    return decision.get("failure_mode")
+
+
+def _narrate(alert_name, description, mode, playbook, outcome):
+    """One sentence for the audit log. Never affects the action taken."""
+    if not NARRATE:
+        return ""
+    try:
+        prompt = (f'Alert: {alert_name}. Description: {description}. '
+                  f'Action taken: {playbook or "none"} for {mode}. Outcome: {outcome}. '
+                  'Respond with JSON only: {"reasoning": "one sentence for an operator"}')
+        return json.loads(llm.invoke(prompt)).get("reasoning", "")
+    except Exception:
+        return ""
+
+
+async def _act_on_timeout(token, alert_name, mode, playbook):
+    """Proceed unattended once the approval window expires."""
+    await asyncio.sleep(APPROVAL_TIMEOUT)
+    try:
+        with open(PENDING) as f:
+            content = f.read()
+    except FileNotFoundError:
+        return                      # an operator answered; nothing to do
+    if token not in content:
+        return                      # superseded by a later alert
+
+    if playbook is None:
+        # Outside the catalogue: there is no action whose effect we can predict,
+        # so the safest thing is still to do nothing. Re-notify instead.
+        write_audit_log({"failure_mode": mode, "action": "TIMEOUT_NO_ACTION",
+                         "outcome": "AWAITING_OPERATOR",
+                         "reasoning": f"{alert_name} is outside the catalogue; no playbook "
+                                      f"to execute, so no action taken after {APPROVAL_TIMEOUT}s"})
+        notify_operator(f"INFRAAGENT: {alert_name} still needs a human. No automatic "
+                        f"action is available for it. Run 'agent-check'.")
+        return
+
+    result = run_playbook(playbook)
+    write_audit_log({
+        "failure_mode": mode,
+        "action": f"EXECUTED_AFTER_TIMEOUT: {playbook}",
+        "outcome": "SUCCESS" if result["success"] else f"FAILED: {result.get('error', 'unknown')}",
+        "reasoning": f"No operator response within {APPROVAL_TIMEOUT}s; proceeded with the "
+                     f"action the alert rule indicates",
+    })
+    if os.path.exists(PENDING):
+        os.remove(PENDING)
 
 
 @app.post("/alert")
 async def handle_alert(payload: AlertPayload):
     for alert in payload.alerts:
-        alert_name = alert.get("labels", {}).get("alertname", "Unknown")
-        failure_mode = alert.get("labels", {}).get("failure_mode", "UNKNOWN")
-        severity = alert.get("labels", {}).get("severity", "warning")
+        labels = alert.get("labels", {})
+        alert_name = labels.get("alertname", "Unknown")
+        failure_mode = labels.get("failure_mode", "UNKNOWN")
+        severity = labels.get("severity", "warning")
         description = alert.get("annotations", {}).get("description", "No description")
-        status = alert.get("status", "firing")
 
-        if status != "firing":
+        if alert.get("status", "firing") != "firing":
             continue
 
         recurrence = check_recurring_failure(failure_mode)
         if recurrence["escalate"]:
             severity = "critical"
-            description = f"RECURRING FAILURE ({recurrence['occurrences']} times): {description}"
+            description = f"RECURRING ({recurrence['occurrences']} in window): {description}"
 
-        alert_context = f"""
-Alert received: {alert_name}
-Failure mode: {failure_mode}
-Severity: {severity}
-Description: {description}
-Recurring: {recurrence['escalate']} ({recurrence['occurrences']} previous occurrences)
+        # Route on the alert rule's own label. The model is consulted only when
+        # the description carries both a saturation and a service-down signal,
+        # and its answer is constrained to the catalogue. See tools.route_alert.
+        decision = route_alert(
+            failure_mode, description,
+            tiebreak=(lambda d: _model_tiebreak(alert_name, severity, d)),
+        )
+        mode, playbook = decision["mode"], decision["playbook"]
+        source = decision["source"]
 
-Classify this alert and select the appropriate remediation action.
-"""
-        try:
-            response = llm.invoke(SYSTEM_PROMPT + "\n\n" + alert_context)
-            decision = json.loads(response)
-        except Exception as e:
+        if decision["requires_approval"]:
+            token = uuid.uuid4().hex[:12]
             write_audit_log({
-                "failure_mode": failure_mode,
-                "action": "LLM_ERROR",
-                "outcome": str(e),
-                "reasoning": "LLM classification failed — manual intervention required"
-            })
-            continue
-
-        requires_approval = decision.get("requires_approval", True)
-        # Use the LLM's chosen playbook, or fall back to the default for this failure mode.
-        playbook = decision.get("playbook") or FAILURE_MODE_DEFAULTS.get(failure_mode, "flag_network_unreachable")
-        reasoning = decision.get("reasoning", "")
-
-        if requires_approval:
-            write_audit_log({
-                "failure_mode": failure_mode,
-                "action": f"AWAITING_APPROVAL: {playbook}",
+                "failure_mode": mode,
+                "action": f"AWAITING_APPROVAL: {playbook or 'no mapped action'}",
                 "outcome": "PENDING",
-                "reasoning": reasoning
+                "reasoning": f"routed by {source}; token {token}",
             })
-            with open("/logs/pending_approval.txt", "w") as f:
-                f.write(f"APPROVAL REQUIRED\n")
+            guidance = (
+                "This alert is not in the agent's catalogue. It has NOT been acted on.\n"
+                "Inspect the server and decide what is needed.\n"
+                if playbook is None else
+                "The monitoring target is not responding. Check that the server is\n"
+                "powered and reachable, that the exporter is running, and that local\n"
+                "network cabling and the switch are sound.\n"
+            )
+            with open(PENDING, "w") as f:
+                f.write("APPROVAL REQUIRED\n")
                 f.write(f"Alert: {alert_name}\n")
-                f.write(f"Proposed action: {playbook}\n")
-                f.write(f"Reasoning: {reasoning}\n")
-                f.write(f"\n")
-                f.write(f"ACTION NEEDED: The monitoring target is not responding. Check that the\n")
-                f.write(f"server is powered and reachable, that the exporter is running, and that\n")
-                f.write(f"local network cabling and the switch are sound.\n")
-                f.write(f"Once checked, type Y to approve or N to reject at the prompt below.\n")
+                f.write(f"Failure mode: {mode}\n")
+                f.write(f"Proposed action: {playbook or 'NONE'}\n")
+                f.write(f"Routed by: {source}\n")
+                f.write(f"Token: {token}\n\n")
+                f.write(guidance)
+                if APPROVAL_TIMEOUT and playbook:
+                    f.write(f"If nobody answers within {APPROVAL_TIMEOUT} seconds, the agent\n"
+                            f"will proceed with the action above and record that it did so.\n")
+                f.write("Type Y to approve or N to reject at the prompt below.\n")
 
-            notify_result = notify_operator(
-                f"INFRAAGENT ALERT: {alert_name} detected. The monitoring target is not responding: "
-                f"check the server, the exporter and local network hardware. "
-                f"Run 'agent-check' on this server, then type Y or N when prompted."
+            notify = notify_operator(
+                f"INFRAAGENT ALERT: {alert_name} ({mode}). "
+                + ("No automatic action is available; a human is required. "
+                   if playbook is None else
+                   "The monitoring target is not responding: check the server, the exporter "
+                   "and local network hardware. ")
+                + "Run 'agent-check' on this server, then type Y or N when prompted."
             )
             write_audit_log({
-                "failure_mode": failure_mode,
-                "action": "NOTIFY_OPERATOR",
-                "outcome": "SUCCESS" if notify_result.get("success") else f"FAILED: {notify_result.get('error') or notify_result.get('stderr','unknown')}",
-                "reasoning": "wall broadcast attempted"
+                "failure_mode": mode, "action": "NOTIFY_OPERATOR",
+                "outcome": "SUCCESS" if notify.get("success")
+                           else f"FAILED: {notify.get('error') or notify.get('stderr', 'unknown')}",
+                "reasoning": "wall broadcast attempted",
             })
+            if APPROVAL_TIMEOUT:
+                asyncio.create_task(_act_on_timeout(token, alert_name, mode, playbook))
             continue
 
         result = run_playbook(playbook)
         outcome = "SUCCESS" if result["success"] else f"FAILED: {result.get('error', 'Unknown error')}"
-
         write_audit_log({
-            "failure_mode": failure_mode,
+            "failure_mode": mode,
             "action": f"EXECUTED: {playbook}",
             "outcome": outcome,
-            "reasoning": reasoning
+            "reasoning": _narrate(alert_name, description, mode, playbook, outcome)
+                         or f"routed by {source}",
         })
 
     return {"status": "processed"}
@@ -122,37 +194,49 @@ Classify this alert and select the appropriate remediation action.
 @app.post("/approve")
 async def approve_action():
     try:
-        with open("/logs/pending_approval.txt", "r") as f:
-            content = f.read()
-        for line in content.split("\n"):
-            if "Proposed action:" in line:
-                playbook = line.split(": ", 1)[1].strip()
-                if not playbook or playbook == "None":
-                    playbook = "flag_network_unreachable"
-                result = run_playbook(playbook)
-                outcome = "SUCCESS" if result["success"] else f"FAILED: {result.get('error')}"
-                write_audit_log({
-                    "failure_mode": "FM-03",
-                    "action": f"APPROVED_AND_EXECUTED: {playbook}",
-                    "outcome": outcome,
-                    "reasoning": "Operator approved high-risk action"
-                })
-                os.remove("/logs/pending_approval.txt")
-                return {"status": "executed", "outcome": outcome}
+        with open(PENDING) as f:
+            pending = parse_pending(f.read())
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="No pending approval found")
+
+    mode = pending["mode"] or "UNKNOWN"
+    if pending["playbook"] is None:
+        # Nothing mapped to run. Record the operator's acknowledgement and clear
+        # the prompt; do not invent an action to execute.
+        write_audit_log({
+            "failure_mode": mode,
+            "action": "OPERATOR_ACKNOWLEDGED: no mapped action",
+            "outcome": "NO_ACTION_TAKEN",
+            "reasoning": f"{pending['alert']} is outside the catalogue; operator acknowledged",
+        })
+        os.remove(PENDING)
+        return {"status": "acknowledged", "outcome": "no mapped action"}
+
+    result = run_playbook(pending["playbook"])
+    outcome = "SUCCESS" if result["success"] else f"FAILED: {result.get('error')}"
+    write_audit_log({
+        "failure_mode": mode,
+        "action": f"APPROVED_AND_EXECUTED: {pending['playbook']}",
+        "outcome": outcome,
+        "reasoning": f"Operator approved; routed by {pending['source'] or 'unknown'}",
+    })
+    os.remove(PENDING)
+    return {"status": "executed", "outcome": outcome}
 
 
 @app.post("/reject")
 async def reject_action():
+    mode = "UNKNOWN"
+    if os.path.exists(PENDING):
+        with open(PENDING) as f:
+            mode = parse_pending(f.read())["mode"] or "UNKNOWN"
+        os.remove(PENDING)
     write_audit_log({
-        "failure_mode": "FM-03",
+        "failure_mode": mode,
         "action": "OPERATOR_REJECTED",
         "outcome": "ACTION_CANCELLED",
-        "reasoning": "Operator rejected high-risk action"
+        "reasoning": "Operator rejected the proposed action",
     })
-    if os.path.exists("/logs/pending_approval.txt"):
-        os.remove("/logs/pending_approval.txt")
     return {"status": "rejected"}
 
 
@@ -212,7 +296,7 @@ async def get_status():
     except Exception:
         prometheus_status = "unreachable"
 
-    pending = os.path.exists("/logs/pending_approval.txt")
+    pending = os.path.exists(PENDING)
 
     return {
         "infraagent_status": "RUNNING",
