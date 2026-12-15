@@ -18,8 +18,15 @@ The corpus deliberately includes cases the deployed system cannot express:
 Ground truth for contested shapes is defined, not assumed:
 
   ambiguous  Both a saturation signal and a service-down signal are present.
-             Ground truth is FM-01: restoring the service takes precedence
-             over killing a process, and restarting is the safer action.
+             Ground truth is FM-02, reclaim resources first. This is the
+             operator's stated policy, given on 12 December 2026 by the
+             engineer who ran the examination estate: kill the offending
+             process and let the application recover, rather than restarting
+             it under load. An earlier version of this file labelled these
+             FM-01 on the assumption that restarting is less destructive.
+             That was an assumption, not a policy, and it was wrong. The
+             convention is recorded here because it is a decision, not a
+             fact, and a reader must be able to disagree with it explicitly.
   compound   A causal chain. Ground truth is the root cause, not the symptom.
 
 Deterministic: seeded, so the corpus is identical on every run.
@@ -135,7 +142,7 @@ def build(n_clean_per_mode, n_ambiguous, n_compound, n_out):
         for i in range(n_clean_per_mode):
             add(templates[i % len(templates)], mode, "clean")
     for i in range(n_ambiguous):
-        add(AMBIGUOUS[i % len(AMBIGUOUS)], "FM-01", "ambiguous")
+        add(AMBIGUOUS[i % len(AMBIGUOUS)], "FM-02", "ambiguous")
     for i in range(n_compound):
         t = COMPOUND[i % len(COMPOUND)]
         add((t[0], t[1], t[2]), t[3], "compound")
