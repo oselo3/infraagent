@@ -78,7 +78,17 @@ def test_tiebreak_failure_falls_back_to_the_rule():
         raise RuntimeError("ollama unreachable")
     r = tools.route_alert("FM-01", AMBIGUOUS, tiebreak=boom)
     assert r["mode"] == "FM-01"
-    assert "tiebreak unusable" in r["source"]
+    assert "tiebreak rejected" in r["source"]
+
+
+def test_rejected_tiebreak_records_what_the_model_said():
+    """A bare 'unusable' is undiagnosable. The answer must survive into the log."""
+    r = tools.route_alert("FM-01", AMBIGUOUS, tiebreak=lambda d: "ESCALATE")
+    assert "ESCALATE" in r["source"], r["source"]
+    r = tools.route_alert("FM-01", AMBIGUOUS, tiebreak=lambda d: "FM-03")
+    assert "FM-03" in r["source"], r["source"]
+    r = tools.route_alert("FM-01", AMBIGUOUS, tiebreak=lambda d: None)
+    assert "empty or error" in r["source"], r["source"]
 
 
 def test_no_route_ever_yields_an_unmapped_playbook():
@@ -132,6 +142,30 @@ def test_pending_tolerates_junk():
     for junk in ("", None, "nonsense\nlines\n", "Proposed action:\n"):
         r = tools.parse_pending(junk)
         assert r["playbook"] is None
+
+
+
+
+# ------------------------------------------------- failure reporting
+
+def test_describe_failure_prefers_an_explicit_error():
+    assert tools.describe_failure({"error": "timed out after 120s"}) == "timed out after 120s"
+
+
+def test_describe_failure_extracts_the_ansible_reason():
+    r = {"success": False, "stdout": "TASK [x] ok\nfatal: [172.17.0.1]: FAILED! => {\"msg\": \"No such container\"}", "stderr": ""}
+    out = tools.describe_failure(r)
+    assert "No such container" in out or "fatal" in out
+
+
+def test_describe_failure_falls_back_to_the_last_line():
+    assert tools.describe_failure({"stdout": "first\nlast line here", "stderr": ""}) == "last line here"
+
+
+def test_describe_failure_never_returns_unknown_error():
+    """The old code reported 'Unknown error' for every non-zero exit."""
+    for r in ({"success": False}, {"success": False, "stdout": "", "stderr": ""}):
+        assert "Unknown error" not in tools.describe_failure(r)
 
 
 if __name__ == "__main__":

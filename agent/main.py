@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from langchain_ollama import OllamaLLM
 from tools import (run_playbook, write_audit_log, read_audit_log,
                    check_recurring_failure, notify_operator, route_alert,
-                   parse_pending)
+                   parse_pending, describe_failure)
 from prompts import SYSTEM_PROMPT
 
 app = FastAPI(title="InfraAgent", version="1.0.0")
@@ -92,11 +92,11 @@ async def _act_on_timeout(token, alert_name, mode, playbook):
                         f"action is available for it. Run 'agent-check'.")
         return
 
-    result = run_playbook(playbook)
+    result = run_playbook(playbook, extra_vars={"cbt_container": CBT_CONTAINER})
     write_audit_log({
         "failure_mode": mode,
         "action": f"EXECUTED_AFTER_TIMEOUT: {playbook}",
-        "outcome": "SUCCESS" if result["success"] else f"FAILED: {result.get('error', 'unknown')}",
+        "outcome": "SUCCESS" if result["success"] else f"FAILED: {describe_failure(result)}",
         "reasoning": f"No operator response within {APPROVAL_TIMEOUT}s; proceeded with the "
                      f"action the alert rule indicates",
     })
@@ -178,8 +178,8 @@ async def handle_alert(payload: AlertPayload):
                 asyncio.create_task(_act_on_timeout(token, alert_name, mode, playbook))
             continue
 
-        result = run_playbook(playbook)
-        outcome = "SUCCESS" if result["success"] else f"FAILED: {result.get('error', 'Unknown error')}"
+        result = run_playbook(playbook, extra_vars={"cbt_container": CBT_CONTAINER})
+        outcome = "SUCCESS" if result["success"] else f"FAILED: {describe_failure(result)}"
         write_audit_log({
             "failure_mode": mode,
             "action": f"EXECUTED: {playbook}",
@@ -212,8 +212,8 @@ async def approve_action():
         os.remove(PENDING)
         return {"status": "acknowledged", "outcome": "no mapped action"}
 
-    result = run_playbook(pending["playbook"])
-    outcome = "SUCCESS" if result["success"] else f"FAILED: {result.get('error')}"
+    result = run_playbook(pending["playbook"], extra_vars={"cbt_container": CBT_CONTAINER})
+    outcome = "SUCCESS" if result["success"] else f"FAILED: {describe_failure(result)}"
     write_audit_log({
         "failure_mode": mode,
         "action": f"APPROVED_AND_EXECUTED: {pending['playbook']}",

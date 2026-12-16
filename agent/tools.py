@@ -77,7 +77,10 @@ def route_alert(failure_mode: str, description: str, tiebreak=None) -> dict:
         if answer in TIEBREAK_CANDIDATES:
             mode, source = answer, "model-tiebreak"
         else:
-            source = "alert-rule (tiebreak unusable)"
+            # Keep what it said. "unusable" without the answer is undiagnosable,
+            # and the answer distinguishes a refusal from malformed output.
+            raw = answer if answer else "<empty or error>"
+            source = f"alert-rule (tiebreak rejected: {raw[:60]})"
 
     return {"mode": mode, "playbook": CATALOGUE[mode], "source": source,
             "requires_approval": mode in APPROVAL_REQUIRED}
@@ -113,7 +116,28 @@ PLAYBOOK_MAP = {
 }
 
 
-def run_playbook(playbook_name: str) -> dict:
+def describe_failure(result: dict) -> str:
+    """One line saying WHY a playbook failed.
+
+    run_playbook only sets `error` on a timeout or exception; an ordinary
+    non-zero exit carries its reason in stderr or in Ansible's output. Reporting
+    "Unknown error" for those discards the only diagnostic there is.
+    """
+    if result.get("error"):
+        return result["error"]
+    for stream in ("stderr", "stdout"):
+        text = (result.get(stream) or "").strip()
+        if not text:
+            continue
+        # Ansible puts the useful line in a "msg": field or a fatal/failed line.
+        for line in reversed(text.splitlines()):
+            if any(k in line for k in ("fatal:", "FAILED", "ERROR", '"msg"', "unreachable")):
+                return line.strip()[:400]
+        return text.splitlines()[-1].strip()[:400]
+    return "non-zero exit with no output"
+
+
+def run_playbook(playbook_name: str, extra_vars: dict = None) -> dict:
     """Execute an Ansible playbook (locally, via Docker socket) and return the result."""
     if playbook_name not in PLAYBOOK_MAP:
         return {"success": False, "error": f"Unknown playbook: {playbook_name}"}
@@ -133,8 +157,8 @@ def run_playbook(playbook_name: str) -> dict:
                 "ansible-playbook", playbook_path,
                 "-i", inventory,
                 "--private-key", PRIVATE_KEY,
-                "-v"
-            ],
+                "-v",
+            ] + (["-e", json.dumps(extra_vars)] if extra_vars else []),
             capture_output=True,
             text=True,
             timeout=120,
