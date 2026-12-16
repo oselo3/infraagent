@@ -29,9 +29,17 @@ NARRATE = os.environ.get("INFRAAGENT_NARRATE", "0") == "1"
 PENDING = "/logs/pending_approval.txt"
 
 # Local, offline LLM inference — no internet call is ever made.
+#
+# The host address depends on the Docker network this container joins, which
+# Compose names after the project directory, so it is NOT fixed at 172.17.0.1.
+# `host.docker.internal` is mapped to the host gateway in docker-compose.yml and
+# is the portable choice; override OLLAMA_BASE_URL where that is unavailable.
+OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://host.docker.internal:11434")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "mistral")
+
 llm = OllamaLLM(
-    model="mistral",
-    base_url="http://172.17.0.1:11434",
+    model=OLLAMA_MODEL,
+    base_url=OLLAMA_BASE_URL,
     temperature=0.1,
     format="json"
 )
