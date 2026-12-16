@@ -80,6 +80,23 @@ Reproducing the resource claims without a co-resident workload will produce
 optimistic numbers. A representative stand-in of the same shape is the right
 substitute; the application itself is not redistributable.
 
+## Host prerequisites
+
+Four host-level settings that the stack depends on and that no amount of
+application configuration substitutes for. Each was found by a deployment
+failing, not by reading the code.
+
+| Requirement | Why |
+| --- | --- |
+| Ollama bound beyond loopback (`OLLAMA_HOST=0.0.0.0:11434`) | The agent runs in a container and reaches the model over the Docker bridge. The default loopback bind is unreachable from there. |
+| Firewall rule for the Docker range: `ufw allow from 172.16.0.0/12 to any port 11434 proto tcp` | With `ufw` default-deny inbound, bridge traffic to 11434 is dropped silently — a timeout, not a refusal, which reads like a hung model rather than a blocked port. |
+| `ufw` active, default-deny inbound | **The 0.0.0.0 bind is only safe because of this.** Without the firewall, binding Ollama to all interfaces exposes the model API to the local network. The firewall is part of the deployment, not an incidental. |
+| `OLLAMA_BASE_URL` set to a reachable host address | Compose names its network after the project directory and assigns a subnet accordingly, so the host gateway is not fixed at `172.17.0.1`. The default `host.docker.internal` resolves via `extra_hosts`; override where that is unavailable. |
+
+The agent's own configuration — the watched container, the approval timeout,
+the model address and name — is read from the environment and declared in
+`docker-compose.yml`. Nothing deployment-specific belongs in the code.
+
 ## Container images
 
 Pinned by digest in `docker-compose.yml` to the exact images that produced the

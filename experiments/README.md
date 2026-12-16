@@ -64,6 +64,26 @@ Predictions stream to disk as they are produced and runs resume after
 interruption, because a CPU-only pass over the corpus takes around two hours per
 arm. `results/summary.csv` appends, so it is a log of every run.
 
+## A note on the results files
+
+`results/predictions_llm_mistral_deployed-extended.jsonl` was cleaned on
+16 December 2026. The original is kept beside it as `.jsonl.raw`, unmodified.
+
+The file held 245 lines for 243 alerts: one orphan fragment (`egory": "clean"}`,
+the tail of a partially flushed write) and one duplicate record for `a0153`. The
+two `a0153` records were byte-identical, so nothing was ambiguous and nothing was
+missing — all 243 corpus ids were present.
+
+Cleaning dropped the fragment and the duplicate. Scores before and after are
+identical to three decimals in every category: 0.823 accuracy, 0.774 macro-F1,
+clean 0.875, ambiguous 0.900, compound 1.000, out-of-catalogue 0.375. The raw
+file is retained so that equivalence is checkable rather than asserted.
+
+The cause was the harness streaming predictions to disk and the file being copied
+between machines while a write was in flight. Streaming is deliberate — it makes
+a multi-hour run resumable — and the cost is that an interrupted copy can leave a
+partial line. `rescore.py` skips unparseable lines and says how many it skipped.
+
 ## Limitations
 
 These are stated here rather than discovered by a reader.
