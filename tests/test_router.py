@@ -78,7 +78,21 @@ def test_tiebreak_failure_falls_back_to_the_rule():
         raise RuntimeError("ollama unreachable")
     r = tools.route_alert("FM-01", AMBIGUOUS, tiebreak=boom)
     assert r["mode"] == "FM-01"
-    assert "tiebreak rejected" in r["source"]
+    assert "tiebreak failed" in r["source"]
+
+
+def test_a_broken_model_is_distinguishable_from_a_refusing_one():
+    """Three outcomes that look alike in a log but need different fixes:
+    the model refused, the model answered nonsense, or the call never landed."""
+    refused = tools.route_alert("FM-01", AMBIGUOUS, tiebreak=lambda d: "ESCALATE")["source"]
+    nonsense = tools.route_alert("FM-01", AMBIGUOUS, tiebreak=lambda d: "banana")["source"]
+    broken = tools.route_alert("FM-01", AMBIGUOUS,
+                               tiebreak=lambda d: (_ for _ in ()).throw(
+                                   ConnectionRefusedError("Connection refused")))["source"]
+    assert "rejected: ESCALATE" in refused
+    assert "rejected: BANANA" in nonsense
+    assert "failed: ConnectionRefusedError" in broken
+    assert len({refused, nonsense, broken}) == 3, "all three must be tellable apart"
 
 
 def test_rejected_tiebreak_records_what_the_model_said():

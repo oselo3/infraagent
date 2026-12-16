@@ -70,10 +70,18 @@ def route_alert(failure_mode: str, description: str, tiebreak=None) -> dict:
 
     mode, source = failure_mode, "alert-rule"
     if tiebreak is not None and is_ambiguous(description):
+        answer, failure = "", None
         try:
             answer = (tiebreak(description) or "").strip().upper()
-        except Exception:
-            answer = ""
+        except Exception as exc:
+            # Record the exception, not merely that there was one. "<empty or
+            # error>" is undiagnosable: a refusal, a parse failure and an
+            # unreachable model server all look identical.
+            failure = f"{type(exc).__name__}: {exc}"[:120]
+        if failure:
+            return {"mode": mode, "playbook": CATALOGUE[mode],
+                    "source": f"alert-rule (tiebreak failed: {failure})",
+                    "requires_approval": mode in APPROVAL_REQUIRED}
         if answer in TIEBREAK_CANDIDATES:
             mode, source = answer, "model-tiebreak"
         else:
