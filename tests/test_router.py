@@ -167,9 +167,28 @@ def test_describe_failure_prefers_an_explicit_error():
 
 
 def test_describe_failure_extracts_the_ansible_reason():
-    r = {"success": False, "stdout": "TASK [x] ok\nfatal: [172.17.0.1]: FAILED! => {\"msg\": \"No such container\"}", "stderr": ""}
+    r = {"success": False, "stdout": 'TASK [x] ok\nfatal: [172.17.0.1]: FAILED! => {"msg": "No such container"}', "stderr": ""}
+    assert tools.describe_failure(r) == "No such container"
+
+
+def test_describe_failure_ignores_the_interpreter_warning():
+    """stderr carries Ansible's warnings; stdout carries the actual failure.
+    Reading stderr first reported the warning and buried the reason."""
+    warning = ("[WARNING]: Host '172.17.0.1' is using the discovered Python interpreter at "
+               "'/usr/bin/python3.12', but future installation of another Python interpreter "
+               "could cause a different interpreter to be discovered.")
+    r = {"success": False,
+         "stdout": 'TASK [Abort] ***\nfatal: [172.17.0.1]: FAILED! => {"msg": "No unprotected process sustained above 50% CPU over a 2s sample. No action taken."}',
+         "stderr": warning}
     out = tools.describe_failure(r)
-    assert "No such container" in out or "fatal" in out
+    assert "No unprotected process" in out, out
+    assert "WARNING" not in out, out
+
+
+def test_describe_failure_with_only_a_warning_does_not_report_it_as_the_cause():
+    warning = "[WARNING]: something cosmetic"
+    assert tools.describe_failure({"success": False, "stdout": "", "stderr": warning}) \
+        == "non-zero exit with no output"
 
 
 def test_describe_failure_falls_back_to_the_last_line():

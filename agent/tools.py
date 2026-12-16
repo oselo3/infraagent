@@ -127,22 +127,33 @@ PLAYBOOK_MAP = {
 def describe_failure(result: dict) -> str:
     """One line saying WHY a playbook failed.
 
-    run_playbook only sets `error` on a timeout or exception; an ordinary
-    non-zero exit carries its reason in stderr or in Ansible's output. Reporting
-    "Unknown error" for those discards the only diagnostic there is.
+    Ansible writes interpreter-discovery and deprecation warnings to stderr and
+    the actual task failure to stdout, so reading stderr first reports the
+    warning and hides the failure. Both streams are scanned, warnings are
+    discarded, and Ansible's own `msg` field is preferred because it is the
+    sentence a human wrote.
     """
     if result.get("error"):
         return result["error"]
-    for stream in ("stderr", "stdout"):
-        text = (result.get(stream) or "").strip()
-        if not text:
-            continue
-        # Ansible puts the useful line in a "msg": field or a fatal/failed line.
-        for line in reversed(text.splitlines()):
-            if any(k in line for k in ("fatal:", "FAILED", "ERROR", '"msg"', "unreachable")):
-                return line.strip()[:400]
-        return text.splitlines()[-1].strip()[:400]
-    return "non-zero exit with no output"
+
+    lines = []
+    for stream in ("stdout", "stderr"):
+        lines += [l.strip() for l in (result.get(stream) or "").splitlines() if l.strip()]
+    lines = [l for l in lines if not l.lstrip().startswith(("[WARNING]", "[DEPRECATION"))]
+    if not lines:
+        return "non-zero exit with no output"
+
+    # 1. the message the playbook author wrote, if Ansible emitted one
+    for line in reversed(lines):
+        m = re.search(r'"msg":\s*"((?:[^"\\]|\\.)*)"', line)
+        if m:
+            return m.group(1).replace('\\n', ' ').strip()[:400]
+    # 2. otherwise the failing task line
+    for line in reversed(lines):
+        if any(k in line for k in ("fatal:", "FAILED!", "ERROR!", "unreachable")):
+            return line[:400]
+    # 3. otherwise whatever it last said
+    return lines[-1][:400]
 
 
 def run_playbook(playbook_name: str, extra_vars: dict = None) -> dict:
