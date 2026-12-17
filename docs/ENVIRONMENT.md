@@ -134,6 +134,23 @@ curl -s localhost:11434/api/tags | grep -o '"digest":"[^"]*"'
 A different digest is not necessarily wrong, but it is a different model, and
 any classification result obtained with it should be reported as such.
 
+### Second evaluation model
+
+A larger model was evaluated to separate model capability from system
+behaviour. It is an evaluation arm only; the deployed agent runs Mistral.
+
+| | |
+| --- | --- |
+| Model | `llama3.1:8b`, pulled 17 December 2026 |
+| Digest | `46e0c10c039e` (first 12 hex, as reported by the Ollama tags API) |
+| Quantisation | Q4_K_M |
+| Inference | CPU only, via Ollama, on the benchmark host |
+
+The full digest was not recorded at pull time; `curl -s
+localhost:11434/api/tags` on the benchmark host will give it, and it should be
+written out in full here before the figures are cited in print.
+
+
 ## Known gaps
 
 - Resource overhead was measured under light load, not during a live examination.

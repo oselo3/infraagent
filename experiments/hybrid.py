@@ -56,7 +56,11 @@ def hybrid(llm_preds):
     return preds, deferred
 
 
-for arm in ("llm_mistral_deployed-extended", "llm_mistral_deployed"):
+ARMS = sys.argv[1:] or ["llm_mistral_deployed-extended",
+                        "llm_mistral_deployed",
+                        "llm_llama3.1-8b_deployed"]
+
+for arm in ARMS:
     llm = load(arm)
     preds, deferred = hybrid(llm)
     s = score(preds, labels)

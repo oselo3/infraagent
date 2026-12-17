@@ -89,6 +89,14 @@ def clf_rules(payload):
     return ALERTNAME_MAP[name]
 
 
+# First 12 hex of the digest recorded in docs/ENVIRONMENT.md for each model the
+# results were produced with. Keyed on the tag without its version suffix.
+VALIDATED_DIGESTS = {
+    "mistral": "6577803aa9a0",
+    "llama3.1": "46e0c10c039e",
+}
+
+
 def preflight(model, base_url):
     """Fail early and legibly if the model is not on this machine."""
     import urllib.request, urllib.error
@@ -110,8 +118,14 @@ def preflight(model, base_url):
             d = m.get("digest", "")[:12]
             q = m.get("details", {}).get("quantization_level", "?")
             print(f"model {m['name']}  digest {d}  quant {q}")
-            if not d.startswith("6577803aa9a0"):
-                print("  NOTE: digest differs from the validated model in docs/ENVIRONMENT.md")
+            known = VALIDATED_DIGESTS.get(m["name"].split(":")[0])
+            if known is None:
+                print(f"  NOTE: {m['name']} is not recorded in docs/ENVIRONMENT.md; "
+                      f"record digest {d} there before citing this run")
+            elif not d.startswith(known):
+                print(f"  NOTE: digest differs from the {known}... recorded for this "
+                      f"model in docs/ENVIRONMENT.md -- a different digest is a "
+                      f"different model, so report it as such")
             break
 
 
@@ -193,9 +207,18 @@ def score(preds, labels):
             "confusion": Counter((truth[i], preds[i]) for i in ids)}
 
 
-def report(name, s, elapsed):
-    print(f"\n{'=' * 64}\n{name}   n={s['n']}   {elapsed:.2f}s total, "
-          f"{elapsed / s['n'] * 1000:.1f} ms/alert\n{'=' * 64}")
+def report(name, s, elapsed, measured):
+    # measured is the number of alerts actually sent to the classifier in THIS
+    # invocation. On a resumed run it is smaller than s["n"], which counts every
+    # scored prediction including those read back from disk. Dividing wall time
+    # by s["n"] understates per-alert latency in proportion to what was resumed.
+    if not measured:
+        timing = "no new inference this run (all predictions resumed)"
+    else:
+        timing = f"{elapsed:.2f}s total, {elapsed / measured * 1000:.1f} ms/alert"
+        if measured != s["n"]:
+            timing += f", timed over {measured} newly inferred"
+    print(f"\n{'=' * 64}\n{name}   n={s['n']}   {timing}\n{'=' * 64}")
     print(f"  accuracy {s['accuracy']:.3f}      macro-F1 {s['macro_f1']:.3f}")
     print("  by category:")
     for k in ("clean", "ambiguous", "compound", "out_of_catalogue"):
@@ -286,16 +309,17 @@ if __name__ == "__main__":
 
         elapsed = time.time() - t0 if done else 0.0
         s = score(preds, labels)
-        report(label, s, elapsed if done else float("nan"))
-        rows.append((label, s, elapsed if done else float("nan"), preds))
+        report(label, s, elapsed if done else float("nan"), done)
+        rows.append((label, s, elapsed if done else float("nan"), done, preds))
 
     with (outdir / "summary.csv").open("a") as f:
         if f.tell() == 0:
-            f.write("classifier,n,accuracy,macro_f1,clean,ambiguous,compound,out_of_catalogue,ms_per_alert\n")
-        for label, s, elapsed, _ in rows:
+            f.write("classifier,n,accuracy,macro_f1,clean,ambiguous,compound,out_of_catalogue,ms_per_alert,n_timed\n")
+        for label, s, elapsed, measured, _ in rows:
             pc = s["per_category"]
+            ms = f"{elapsed / measured * 1000:.2f}" if measured else "nan"
             f.write(f"{label},{s['n']},{s['accuracy']:.4f},{s['macro_f1']:.4f},"
                     + ",".join(f"{pc.get(k, (float('nan'), 0))[0]:.4f}"
                                for k in ("clean", "ambiguous", "compound", "out_of_catalogue"))
-                    + f",{elapsed / s['n'] * 1000:.2f}\n")
+                    + f",{ms},{measured}\n")
     print(f"\nwritten -> {outdir}/summary.csv")

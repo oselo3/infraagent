@@ -84,6 +84,57 @@ between machines while a write was in flight. Streaming is deliberate — it mak
 a multi-hour run resumable — and the cost is that an interrupted copy can leave a
 partial line. `rescore.py` skips unparseable lines and says how many it skipped.
 
+## Model capability versus system behaviour
+
+`llama3.1:8b` was evaluated on the same 243 alerts under the same deployed
+prompt, to test whether the shortfall against the deterministic baselines is a
+property of Mistral 7B or of the architecture. The relevant comparison:
+
+| Arm | accuracy | macro-F1 | clean | ambiguous | compound | out-of-catalogue |
+| --- | --- | --- | --- | --- | --- | --- |
+| `llama3.1:8b` deployed | 0.827 | 0.697 | 0.938 | 1.000 | 1.000 | 0.000 |
+| `mistral` deployed-extended | 0.823 | 0.774 | 0.875 | 0.900 | 1.000 | 0.375 |
+| `mistral` deployed | 0.745 | 0.634 | 0.875 | 0.667 | 1.000 | 0.000 |
+| `alertname` dictionary | 0.959 | 0.967 | 1.000 | 0.667 | 1.000 | 1.000 |
+
+The larger model is better at every category it can name — accuracy rises from
+0.745 to 0.827, ambiguous handling from 0.667 to a perfect 30/30, and it emitted
+no invalid label where Mistral produced `FM-00` — and it escalated on none of the
+32 out-of-catalogue alerts. Twenty of those 32 would have auto-executed; the
+other 12 were classified FM-03 and would have met the approval gate, by routing
+rather than by anything the model did. With 0/32 the one-sided 95% upper bound
+on the escalation rate is about 8.9%.
+
+Abstention therefore does not improve with model scale under this prompt. That
+is a statement about the prompt and the architecture, not about Mistral.
+
+Macro-F1 falls while accuracy rises, because a zero-F1 ESCALATE class drags the
+mean. Quote both numbers or neither.
+
+### The composed router scores 1.000, and that number should not be quoted
+
+`hybrid.py` with the `llama3.1:8b` predictions returns 1.000 accuracy and 1.000
+macro-F1, with zero remaining errors. This is a measurement of circularity, not
+of performance. Both of the router's hard decisions agree exactly with how the
+corpus was generated:
+
+- the textual ambiguity test defers exactly the 30 ambiguous alerts, with no
+  false positives and none missed;
+- the catalogue-membership test escalates exactly the 32 out-of-catalogue
+  alerts, with no false positives and none missed.
+
+A detector written by the corpus author partitions that author's corpus
+perfectly. A detector meeting production alerts will not. The sensitivity
+analysis already reported — the composed system falls to 0.960 at 60% detection
+recall with 10% false positives, and to 0.941 at 50% recall with 20% — is the
+figure that carries meaning. Report the composition as a design evaluation with
+a stated ceiling, and never the 1.000 on its own.
+
+What the arm does support is the relative claim: on the slice the architecture
+reserves for the model, an 8B model is the best performer of any arm measured,
+including the extended prompt. That argues for the placement of the model rather
+than against the use of one.
+
 ## Limitations
 
 These are stated here rather than discovered by a reader.
@@ -96,8 +147,21 @@ These are stated here rather than discovered by a reader.
   ambiguous cases, so its score there is circular. Read `rules` as an informed
   upper bound. `alertname` and `keyword` are fair baselines.
 - **The alert name carries most of the signal.** A dictionary on `alertname`
-  scores 0.918 accuracy at zero latency, because alert rules are named after the
+  scores 0.959 accuracy at zero latency, because alert rules are named after the
   condition they detect. Any model must beat that to justify its cost. This is a
-  property of the problem, not a flaw in the evaluation.
+  property of the problem, not a flaw in the evaluation. (This figure read 0.918
+  before the ambiguous cases were relabelled from FM-01 to FM-02 on the operator
+  policy; 0.918 is the same baseline scored against the superseded labels.)
 - **Single-run figures.** Latency is machine- and load-dependent; repeat arms and
   report dispersion before quoting any number.
+- **Latency on resumed runs was misreported until 17 December 2026.** `report()`
+  divided a run's wall time by every scored prediction, including those read back
+  from disk on resume, which understates per-alert latency in proportion to what
+  was resumed. The `llama3.1:8b` run printed 10,590 ms/alert for what was
+  17,995 ms/alert over the 143 alerts actually inferred. Fixed: the divisor is now
+  the number inferred in that invocation, and `summary.csv` carries an `n_timed`
+  column recording it. Rows written before this date are affected wherever a run
+  was resumed, and `summary.csv` should be regenerated rather than trusted.
+- **Cross-model latency is not comparable here.** The Mistral and `llama3.1:8b`
+  arms ran on different hosts under different co-resident load. The two
+  per-alert figures must not be placed in the same column.
